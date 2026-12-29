@@ -56,8 +56,8 @@ final class Planner {
             else if(tm.equals("manual"))a.add(new Step("manual","Availability",blank(t)?"":t.toString(),false,"item"));
         }
         JSONObject im=obj(i,"images"); String thumb=Job.s(im,"thumbnail");
-        String th=mode(j,i,"thumbnail"); if(!th.equals("disabled"))a.add(new Step("manual","Thumbnail Image",thumb.isEmpty()?"Choose an approved image, if required":(imageNames.isEmpty()?thumb:imageNames.get(0)),false,"item"));
-        JSONArray g=im.optJSONArray("gallery");if(!mode(j,i,"gallery").equals("disabled")&&g!=null&&g.length()>0){int start=thumb.isEmpty()||th.equals("disabled")?0:1; a.add(new Step("manual","Item Images",String.join("\n",imageNames.subList(Math.min(start,imageNames.size()),imageNames.size())),false,"item"));}
+        String th=mode(j,i,"thumbnail"); if(!th.equals("disabled"))a.add(new Step(!th.equals("manual")&&!thumb.isEmpty()?"image":"manual","Thumbnail Image",thumb.isEmpty()?"Choose an approved image, if required":(imageNames.isEmpty()?thumb:imageNames.get(0)),false,"item"));
+        JSONArray g=im.optJSONArray("gallery");if(!mode(j,i,"gallery").equals("disabled")&&g!=null&&g.length()>0){int start=thumb.isEmpty()||th.equals("disabled")?0:1; a.add(new Step(mode(j,i,"gallery").equals("manual")?"manual":"image","Item Images",String.join("\n",imageNames.subList(Math.min(start,imageNames.size()),imageNames.size())),false,"item"));}
         add(a,j,i,"translations","Translations","manual",false);
         a.add(new Step("review","Review and submit","Check all fields, then tap Submit in QuickDash. Confirm success in Assistant.",true,"item"));
         return a;

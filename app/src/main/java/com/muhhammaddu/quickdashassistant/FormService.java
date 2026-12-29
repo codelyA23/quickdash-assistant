@@ -60,7 +60,7 @@ public final class FormService extends AccessibilityService {
     private int dp(float n){return (int)(getResources().getDisplayMetrics().density*n+.5f);}
     private Button btn(String label,Runnable action){Button b=new Button(this);b.setText(label);b.setTextSize(12);b.setAllCaps(false);b.setTextColor(0xff173f31);b.setMinHeight(dp(34));b.setMinimumHeight(dp(34));b.setPadding(dp(5),0,dp(5),0);b.setOnClickListener(v->action.run());return b;}
     private void show(){if(overlay!=null)return;overlay=new LinearLayout(this);overlay.setOrientation(LinearLayout.VERTICAL);overlay.setPadding(dp(9),dp(5),dp(9),dp(5));GradientDrawable bg=new GradientDrawable();bg.setColor(0xfff0f7f2);bg.setCornerRadius(dp(16));bg.setStroke(dp(1),0xff5b9276);overlay.setBackground(bg);
-        message=new TextView(this);message.setTextColor(0xff173f31);message.setTextSize(13);message.setMaxLines(5);overlay.addView(message);
+        message=new TextView(this);message.setTextColor(0xff173f31);message.setTextSize(13);message.setMaxLines(8);overlay.addView(message);
         LinearLayout row=new LinearLayout(this);overlay.addView(row);run=btn("Run",()->{if(discover){if(!QUICKDASH.equals(pkg(root()))||!QUICKDASH.equals(candidate)){hide();return;}target=candidate;getSharedPreferences(PREF,0).edit().putString("target",target).apply();discover=false;armed=false;hide();return;}if(finished||steps.isEmpty())return;running=!running;if(running){waiting=false;reset();tick();}else{H.removeCallbacksAndMessages(null);status="Paused — press Run to retry current step";render();}});
         next=btn("Done",()->{if(waiting&&!finished){advance();running=true;tick();}});skip=btn("Skip",()->{if(waiting&&!finished&&!steps.get(index).required){advance();running=true;tick();}});mark=btn("Saved",()->{if(!finished)return;try{Job j=Job.load(this);if(j!=null&&j.id.equals(jobId)){j.saved(this,itemId,true);status="Marked saved by you. Return to Assistant for next item.";armed=false;hide();}}catch(Exception ex){status="Unable to save progress";render();}});inspect=btn("Inspect",this::capture);stop=btn("Stop",this::clear);
         for(Button b:new Button[]{run,next,skip,mark,inspect,stop})row.addView(b,new LinearLayout.LayoutParams(0,dp(42),1));
@@ -105,11 +105,26 @@ public final class FormService extends AccessibilityService {
             }
             if(findOptionList(a,s)==null&&has(a,s.value)){advance();later(150);}else pause("Verify "+s.label+" selected: "+s.value);return;
         }
+        if(s.kind.equals("image")){imageStep(a,s);return;}
         if(s.kind.equals("time")){timeStep(a,s);return;}
         if(s.kind.equals("variation")){variationStep(a,s);return;}
         pause("Complete "+s.label+" manually");
     }
 
+    // Only open a named QuickDash image control. The Android Photo Picker is
+    // deliberately outside the automation scope: the operator selects the image.
+    private void imageStep(List<AccessibilityNodeInfo> a,Planner.Step s){
+        String instructions=s.label+": select the prepared file(s) in Photos or Albums > "+jobId+
+            ".\n"+s.value+"\nReturn to QuickDash, check the preview, then tap Done.";
+        AccessibilityNodeInfo n=findClickable(a,s.label);
+        if(n==null){
+            if(!has(a,s.label)){search(a,s);return;}
+            pause("Tap the upload tile in QuickDash.\n"+instructions);return;
+        }
+        // Pause first so opening the external picker cannot run another action.
+        pause(instructions);
+        if(!click(n))pause("Tap the upload tile yourself.\n"+instructions);
+    }
     private static android.graphics.Rect bounds(AccessibilityNodeInfo n){android.graphics.Rect b=new android.graphics.Rect();n.getBoundsInScreen(b);return b;}
     // A variation must be isolated from the item-level Name, Price and Quantity.
     // The captured editor contains Required, Single, Multiple and Add new Option

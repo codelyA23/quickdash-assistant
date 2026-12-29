@@ -65,3 +65,8 @@ See `PACKAGE_FORMAT.md` and `examples/manifest.json`. This build uses **one root
 ## 0.2.0 update
 
 The workspace now includes a compact dashboard, menu search and status filters, image previews, and native time selection for defaults. Category list automation is scoped to the QuickDash popup. Unknown subcategories remain manual unless an exact accessible option can be identified. See [stable APK signing](SIGNING.md) for installation/update conflicts. APK artifacts include SHA-256 and signing certificate details.
+
+
+## 0.2.3 photo handoff
+
+The screenshot confirms QuickDash uses Android Photo Picker. Assistant exports approved menu images into Pictures/QuickDashAssistant/<job_id>, with unique thumbnail/gallery filenames. For automatic image fields, it opens the named QuickDash upload control when accessible, pauses, and shows the expected filename and album. The user explicitly selects the image in the Android picker and checks the preview after returning. No broad media-read permission or automation of the system picker is used. Unlabeled upload controls remain manual. Time, variation and category mappings require device verification.
