@@ -49,7 +49,7 @@ final class Planner {
             JSONObject d=(JSONObject)discount;a.add(new Step("select","Discount Type",Job.s(d,"type"),false,"item"));a.add(new Step("text","Discount",Job.s(d,"value"),false,"item"));
         }else if(dm.equals("manual"))a.add(new Step("manual","Discount",blank(discount)?"":discount.toString(),false,"item"));
         add(a,j,i,"quantity","Quantity","text",false);
-        add(a,j,i,"variations","Variations","manual",false);add(a,j,i,"addons","Addons","manual",false);add(a,j,i,"tags","Tag","manual",false);
+        add(a,j,i,"variations","Variations","variation",false);add(a,j,i,"addons","Addons","manual",false);add(a,j,i,"tags","Tag","manual",false);
         String tm=mode(j,i,"availability"); Object t=value(j,i,"availability");
         if(!tm.equals("disabled")){
             if(t instanceof JSONObject&&!tm.equals("manual")){JSONObject v=(JSONObject)t; a.add(new Step("time","Available Time Starts",Job.s(v,"start"),false,"item"));a.add(new Step("time","Available Time Ends",Job.s(v,"end"),false,"item"));}

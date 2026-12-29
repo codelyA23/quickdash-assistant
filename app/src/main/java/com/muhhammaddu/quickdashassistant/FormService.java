@@ -81,7 +81,7 @@ public final class FormService extends AccessibilityService {
         if(s.kind.equals("review")){running=false;finished=true;waiting=false;status=s.value+" Tap Saved only after QuickDash confirms.";render();return;}
         if(phase==0&&!screen(a,s)&&!(s.kind.equals("time")&&timeDialog(a))){pause("Open the correct QuickDash form. "+s.label+" — then press Run to retry.");return;}
         if(s.kind.equals("transition")){pause(s.value);return;}
-        if(s.kind.equals("manual")){pause(s.label+": "+s.value+". Complete in QuickDash, then Done.");return;}
+        if(s.kind.equals("manual")){pause(s.label+": "+(s.label.equals("Variations")?variationGuide(s.value):s.value)+". Complete in QuickDash, then Done.");return;}
         if(s.kind.equals("text")){
             AccessibilityNodeInfo n=findEditable(a,s.label);if(n==null){search(a,s);return;}
             if(s.value.equals(str(n.getText()))){advance();later(160);return;}
@@ -106,7 +106,116 @@ public final class FormService extends AccessibilityService {
             if(findOptionList(a,s)==null&&has(a,s.value)){advance();later(150);}else pause("Verify "+s.label+" selected: "+s.value);return;
         }
         if(s.kind.equals("time")){timeStep(a,s);return;}
+        if(s.kind.equals("variation")){variationStep(a,s);return;}
         pause("Complete "+s.label+" manually");
+    }
+
+    private static android.graphics.Rect bounds(AccessibilityNodeInfo n){android.graphics.Rect b=new android.graphics.Rect();n.getBoundsInScreen(b);return b;}
+    // A variation must be isolated from the item-level Name, Price and Quantity.
+    // The captured editor contains Required, Single, Multiple and Add new Option
+    // in one card; its unlabeled text inputs are arranged as a name over paired
+    // option-name / additional-price rows.
+    private static AccessibilityNodeInfo variationCard(List<AccessibilityNodeInfo> a){
+        if(!has(a,"Add Item"))return null;
+        AccessibilityNodeInfo best=null;long bestArea=Long.MAX_VALUE;
+        for(AccessibilityNodeInfo n:a){
+            if(!n.isVisibleToUser()||n.isEditable()||n.isClickable()||n.isScrollable())continue;
+            List<AccessibilityNodeInfo> sub=nodes(n);
+            if(!has(sub,"Required")||!has(sub,"Single")||!has(sub,"Multiple")||!has(sub,"Add new Option"))continue;
+            if(has(sub,"Submit")||has(sub,"Add Item")||has(sub,"Add New Variation")||has(sub,"Addons"))continue;
+            android.graphics.Rect b=bounds(n);long area=(long)b.width()*b.height();
+            if(area>0&&area<bestArea){best=n;bestArea=area;}
+        }
+        return best;
+    }
+    private static List<AccessibilityNodeInfo> variationInputs(AccessibilityNodeInfo card){
+        List<AccessibilityNodeInfo> inputs=new ArrayList<>();
+        if(card==null)return inputs;
+        for(AccessibilityNodeInfo n:nodes(card))if(editable(n))inputs.add(n);
+        inputs.sort(Comparator.<AccessibilityNodeInfo>comparingInt(n->bounds(n).top).thenComparingInt(n->bounds(n).left));
+        if(inputs.size()<3||inputs.size()%2!=1)return Collections.emptyList();
+        android.graphics.Rect name=bounds(inputs.get(0));
+        for(int k=1;k<inputs.size();k+=2){
+            android.graphics.Rect l=bounds(inputs.get(k)),r=bounds(inputs.get(k+1));
+            if(l.top<=name.top||Math.abs(l.centerY()-r.centerY())>Math.max(l.height(),r.height())/4||l.right>r.left)return Collections.emptyList();
+        }
+        return inputs;
+    }
+    private static AccessibilityNodeInfo variationRadio(List<AccessibilityNodeInfo>a,String type){
+        AccessibilityNodeInfo label=findClickable(a,type);if(label==null)return null;
+        android.graphics.Rect b=bounds(label);AccessibilityNodeInfo found=null;
+        for(AccessibilityNodeInfo n:a)if(n.isVisibleToUser()&&"android.widget.RadioButton".equals(str(n.getClassName()))&&b.contains(bounds(n))){
+            if(found!=null)return null;found=n;
+        }
+        return found;
+    }
+    private static String variationGuide(String json){
+        try{org.json.JSONArray groups=new org.json.JSONArray(json);StringBuilder b=new StringBuilder();
+            for(int i=0;i<groups.length();i++){org.json.JSONObject g=groups.getJSONObject(i);b.append(Job.s(g,"name")).append(" · ").append(Job.s(g,"type")).append(g.optBoolean("required")?" · Required":" · Optional").append('\n');
+                org.json.JSONArray opts=g.getJSONArray("options");for(int j=0;j<opts.length();j++){org.json.JSONObject o=opts.getJSONObject(j);b.append("  ").append(Job.s(o,"name")).append(" + NLe ").append(Job.s(o,"additional_price")).append('\n');}}
+            return b.toString();
+        }catch(Exception ex){return json;}
+    }
+    private void variationStep(List<AccessibilityNodeInfo>a,Planner.Step s){
+        String guide=variationGuide(s.value);
+        try{
+            org.json.JSONArray groups=new org.json.JSONArray(s.value);
+            if(groups.length()!=1){pause("Multiple variation groups need manual review:\n"+guide);return;}
+            org.json.JSONObject group=groups.getJSONObject(0);org.json.JSONArray opts=group.getJSONArray("options");
+            if(opts.length()==0){advance();later(150);return;}
+            AccessibilityNodeInfo card=variationCard(a);
+            if(card==null){
+                AccessibilityNodeInfo add=findClickable(a,"Add Variation");
+                if(phase==0&&add!=null){if(click(add)){phase=1;later(400);return;}}
+                if(phase==0&&scrolls<5){search(a,s);return;}
+                pause("Show the complete variation card (Name, Required, Single/Multiple and options), then Run.\n"+guide);return;
+            }
+            List<AccessibilityNodeInfo> sub=nodes(card),inputs=variationInputs(card);
+            if(inputs.size()!=1+2*opts.length()){
+                // Do not create another option if any existing row may be off-screen.
+                pause("Make exactly "+opts.length()+" option row(s) visible in the variation card, using Add new Option as needed. Then Run, or complete manually and Done.\n"+guide);return;
+            }
+            AccessibilityNodeInfo req=findClickable(sub,"Required"),radio=variationRadio(sub,Job.s(group,"type"));
+            if(req==null||!req.isCheckable()||radio==null||!radio.isCheckable()){
+                pause("Verify the variation selection controls manually:\n"+guide);return;
+            }
+            List<String> values=new ArrayList<>();values.add(Job.s(group,"name"));
+            for(int i=0;i<opts.length();i++){org.json.JSONObject option=opts.getJSONObject(i);values.add(Job.s(option,"name"));values.add(Job.s(option,"additional_price"));}
+            if(phase<2)phase=2;
+            int slot=phase-2;
+            if(slot<values.size()){
+                AccessibilityNodeInfo n=inputs.get(slot);String want=values.get(slot);
+                boolean number=slot>0&&slot%2==0;
+                boolean equal=want.equals(str(n.getText()));
+                if(number)try{equal=new java.math.BigDecimal(want).compareTo(new java.math.BigDecimal(str(n.getText())))==0;}catch(Exception ignored){}
+                if(equal){phase++;later(120);return;}
+                if(!str(n.getText()).trim().isEmpty()&&!n.isShowingHintText()&&!number){pause("Existing variation text differs; check it before overwriting.\n"+guide);return;}
+                if(!setText(n,want)){pause("Enter the variation manually:\n"+guide);return;}
+                // Reacquire the card and field before verifying; never advance on a click alone.
+                final int currentSlot=slot;
+                H.postDelayed(()->{
+                    if(!running)return;AccessibilityNodeInfo root=root();
+                    if(!target.equals(pkg(root))){pause("Return to QuickDash to verify the variation.");return;}
+                    List<AccessibilityNodeInfo> updated=variationInputs(variationCard(nodes(root)));
+                    if(updated.size()!=values.size()){pause("Variation rows changed; review before continuing.\n"+guide);return;}
+                    String actual=str(updated.get(currentSlot).getText());boolean ok=want.equals(actual);
+                    if(number)try{ok=new java.math.BigDecimal(want).compareTo(new java.math.BigDecimal(actual))==0;}catch(Exception ignored){}
+                    if(ok){phase++;later(120);}else pause("Verify variation field: "+want+"\n"+guide);
+                },350);return;
+            }
+            if(slot==values.size()){
+                if(req.isChecked()!=group.optBoolean("required")&&!click(req)){pause("Set Required manually.\n"+guide);return;}
+                phase++;later(250);return;
+            }
+            if(slot==values.size()+1){
+                if(!radio.isChecked()&&!click(radio)){pause("Set Single/Multiple manually.\n"+guide);return;}
+                phase++;later(250);return;
+            }
+            if(req.isChecked()==group.optBoolean("required")&&radio.isChecked()){
+                pause("Variation fields entered. Review the group and every option, then Done.\n"+guide);return;
+            }
+            pause("Verify Required and Single/Multiple before continuing.\n"+guide);
+        }catch(Exception ex){pause("Complete variation manually:\n"+guide);}
     }
 
     // Require a recognisable picker with explicit AM/PM and a confirmation control.
@@ -350,7 +459,7 @@ public final class FormService extends AccessibilityService {
         return popup.performAction(forward?AccessibilityNodeInfo.ACTION_SCROLL_FORWARD:AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
     }
     private static boolean scroll(List<AccessibilityNodeInfo>a,boolean forward){for(int i=a.size()-1;i>=0;i--){AccessibilityNodeInfo n=a.get(i);if(n.isVisibleToUser()&&n.isScrollable()&&n.performAction(forward?AccessibilityNodeInfo.ACTION_SCROLL_FORWARD:AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD))return true;}return false;}
-    private void capture(){AccessibilityNodeInfo r=root();if(!target.equals(pkg(r)))return;StringBuilder b=new StringBuilder("Package: "+target+"\nAccessibility structure (editable values omitted)\n");Set<String> known=new HashSet<>(Arrays.asList("Name","Description","Price","Category","Sub Category","Quantity","Discount Type","Discount","Add Item","Vendor Registration","Available Time Starts","Available Time Ends","Variation","Addons","Tag","Nutrition","Allergic Ingredients","Store Name","Address","City","State","Postal Code","First name","Last name","Phone","E-mail","Select module","Select zone","Select Time","Submit","Add new Option","Add New Variation","Single","Multiple","Required","AM","PM","OK","Hour","Minute","Thumbnail Image","Item Images","Maximum Purchase Quantity","Max Purchase Quantity","Available Quantity","Stock Quantity","Food Type","Veg","Non Veg","Select hour","Select hours","Select minute","Select minutes","Hours","Minutes","Select time","Switch to text input","Switch to keyboard input","Enter time","Text input","Keyboard input","Cancel","Confirm","Subcategory","Select Subcategory","Add"));List<AccessibilityNodeInfo> all=nodes(r);boolean picker=timeDialog(all);AccessibilityNodeInfo subPopup=subcategoryPopup(all);List<AccessibilityNodeInfo> optionNodes=subPopup==null?Collections.emptyList():nodes(subPopup);for(AccessibilityNodeInfo n:all){if(!n.isVisibleToUser())continue;String h="";for(String label:known)if(matches(n,label)){h=label;break;}if(h.isEmpty())for(String label:Job.CATEGORIES)if(matches(n,label)){h=label;break;}if(h.isEmpty()&&optionNodes.contains(n))h=safeOptionLabel(n);if(h.isEmpty()&&picker&&!n.isEditable()&&!n.isPassword()){for(CharSequence q:new CharSequence[]{n.getText(),n.getContentDescription()}){String v=str(q).toLowerCase(Locale.ROOT).trim();if(v.matches("(?:select )?[0-9]{1,2}(?: hours?| minutes?)?")){h=v;break;}}}android.graphics.Rect rect=new android.graphics.Rect();n.getBoundsInScreen(rect);b.append(str(n.getClassName())).append(" label=").append(h).append(" editable=").append(editable(n)).append(" clickable=").append(n.isClickable()).append(" scrollable=").append(n.isScrollable()).append(" selected=").append(n.isSelected()).append(" checked=").append(n.isCheckable()?n.isChecked():"n/a").append(" bounds=").append(rect.toShortString());
+    private void capture(){AccessibilityNodeInfo r=root();if(!target.equals(pkg(r)))return;StringBuilder b=new StringBuilder("Package: "+target+"\nAccessibility structure (editable values omitted)\n");Set<String> known=new HashSet<>(Arrays.asList("Name","Description","Price","Category","Sub Category","Quantity","Discount Type","Discount","Add Item","Vendor Registration","Available Time Starts","Available Time Ends","Variation","Addons","Tag","Nutrition","Allergic Ingredients","Store Name","Address","City","State","Postal Code","First name","Last name","Phone","E-mail","Select module","Select zone","Select Time","Submit","Add new Option","Add New Variation","Add Variation","Option Name","Additional Price","Single","Multiple","Required","AM","PM","OK","Hour","Minute","Thumbnail Image","Item Images","Maximum Purchase Quantity","Max Purchase Quantity","Available Quantity","Stock Quantity","Food Type","Veg","Non Veg","Select hour","Select hours","Select minute","Select minutes","Hours","Minutes","Select time","Switch to text input","Switch to keyboard input","Enter time","Text input","Keyboard input","Cancel","Confirm","Subcategory","Select Subcategory","Add"));List<AccessibilityNodeInfo> all=nodes(r);boolean picker=timeDialog(all);AccessibilityNodeInfo subPopup=subcategoryPopup(all);List<AccessibilityNodeInfo> optionNodes=subPopup==null?Collections.emptyList():nodes(subPopup);for(AccessibilityNodeInfo n:all){if(!n.isVisibleToUser())continue;String h="";for(String label:known)if(matches(n,label)){h=label;break;}if(h.isEmpty())for(String label:Job.CATEGORIES)if(matches(n,label)){h=label;break;}if(h.isEmpty()&&optionNodes.contains(n))h=safeOptionLabel(n);if(h.isEmpty()&&picker&&!n.isEditable()&&!n.isPassword()){for(CharSequence q:new CharSequence[]{n.getText(),n.getContentDescription()}){String v=str(q).toLowerCase(Locale.ROOT).trim();if(v.matches("(?:select )?[0-9]{1,2}(?: hours?| minutes?)?")){h=v;break;}}}android.graphics.Rect rect=new android.graphics.Rect();n.getBoundsInScreen(rect);b.append(str(n.getClassName())).append(" label=").append(h).append(" editable=").append(editable(n)).append(" clickable=").append(n.isClickable()).append(" scrollable=").append(n.isScrollable()).append(" selected=").append(n.isSelected()).append(" checked=").append(n.isCheckable()?n.isChecked():"n/a").append(" bounds=").append(rect.toShortString());
         if(picker&&"android.widget.SeekBar".equals(str(n.getClassName()))){
             AccessibilityNodeInfo hour=pickerHeader(all,true),minute=pickerHeader(all,false);boolean isHour=n.equals(hour),isMinute=n.equals(minute);
             b.append(" pickerRole=").append(isHour?"hour":isMinute?"minute":"unknown");
