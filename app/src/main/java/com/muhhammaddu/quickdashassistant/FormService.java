@@ -23,6 +23,7 @@ public final class FormService extends AccessibilityService {
     private int pickerAttempts=0, previousPickerValue=-1;
     private AccessibilityNodeInfo textTarget;
     private int textTries=0,verifyTries=0;
+    private boolean imeWrite=false;
     private final StringBuilder runLog=new StringBuilder();
     private boolean reverse=false;
     private List<Planner.Step> steps=Collections.emptyList();
@@ -66,6 +67,8 @@ public final class FormService extends AccessibilityService {
         for(String k:keys)if(x.equals(k))return true;
         // A purchase limit is not stock quantity. Do not map an unlabeled numeric field.
         if(x.equals("subcategory"))for(String k:keys)if(k.equals("selectsubcategory"))return true;
+        if(x.equals("availabletimestarts")||x.equals("availabletimeends"))for(String k:keys)
+            if(k.startsWith(x)&&(k.substring(x.length()).matches("[0-9]{3,4}(?:am|pm)")||k.substring(x.length()).equals("minutes")))return true;
         return false;
     }
     private static boolean has(List<AccessibilityNodeInfo> a,String label){for(AccessibilityNodeInfo n:a)if(n.isVisibleToUser()&&matches(n,label))return true;return false;}
@@ -85,8 +88,8 @@ public final class FormService extends AccessibilityService {
             Planner.Step s=steps.get(index);
             if(s.kind.equals("text")){
                 AccessibilityNodeInfo n=resolveText(nodes(root()),s);
-                if(n!=null&&!textMatches(n,s)){status="Still not verified: "+s.label+". Enter the requested value, then Retry.";note(stepName()+" — manual value not verified");render();return;}
-                if(n!=null){verified();running=true;tick();return;}
+                if(n!=null&&!textMatches(n,s))note(stepName()+" — accessibility readback differs from operator confirmation");
+                // Done is an explicit visual confirmation by the operator, not an automatic verification.
             }
             manualDone();running=true;tick();
         });skip=btn("Skip",()->{if(waiting&&!finished&&!steps.get(index).required){skipped();running=true;tick();}});mark=btn("Saved",()->{if(!finished)return;try{Job j=Job.load(this);if(j!=null&&j.id.equals(jobId)){j.saved(this,itemId,true);status="Marked saved by you. Return to Assistant for next item.";armed=false;hide();}}catch(Exception ex){status="Unable to save progress";render();}});inspect=btn("Inspect",this::capture);stop=btn("Stop",this::clear);
@@ -95,14 +98,14 @@ public final class FormService extends AccessibilityService {
     }
     private void hide(){if(overlay!=null){try{wm.removeView(overlay);}catch(Exception ignored){}overlay=null;}}
     private void render(){if(overlay==null)return;String prefix=discover?"Bind app: "+candidate:title+(steps.isEmpty()?"":" · "+Math.min(index+1,steps.size())+"/"+steps.size());message.setText(prefix+"\n"+status);run.setText(discover?"Bind":running?"Pause":"Run");run.setVisibility(discover||!finished&&!steps.isEmpty()?View.VISIBLE:View.GONE);next.setVisibility(waiting&&!finished?View.VISIBLE:View.GONE);skip.setVisibility(waiting&&!finished&&!steps.get(index).required?View.VISIBLE:View.GONE);mark.setVisibility(finished?View.VISIBLE:View.GONE);inspect.setVisibility(discover?View.GONE:View.VISIBLE);stop.setVisibility(View.VISIBLE);}
-    private void reset(){phase=0;scrolls=0;reverse=false;pickerAttempts=0;previousPickerValue=-1;textTarget=null;textTries=0;verifyTries=0;}
+    private void reset(){phase=0;scrolls=0;reverse=false;pickerAttempts=0;previousPickerValue=-1;textTarget=null;textTries=0;verifyTries=0;imeWrite=false;}
     private void note(String msg){if(runLog.length()>24000)runLog.delete(0,8000);runLog.append(msg).append('\n');getSharedPreferences(PREF,0).edit().putString("run_report",runLog.toString()).apply();}
     private String stepName(){return index<steps.size()?(index+1)+". "+steps.get(index).label:"Run";}
-    private void verified(){note(stepName()+" — verified");advance();}
+    private void verified(){note(stepName()+" — accessibility match; visual review still required");advance();}
     private void manualDone(){note(stepName()+" — operator confirmed");advance();}
     private void skipped(){note(stepName()+" — skipped by operator");advance();}
     private void advance(){index++;waiting=false;reset();}
-    private void pause(String text){running=false;waiting=true;status=text;note(stepName()+" — paused ("+steps.get(index).kind+")");render();}
+    private void pause(String text){running=false;waiting=true;status=text;note(stepName()+" — paused ("+steps.get(index).kind+", phase "+phase+")");render();}
     private void later(long ms){H.removeCallbacksAndMessages(null);H.postDelayed(this::tick,ms);}
     private boolean screen(List<AccessibilityNodeInfo>a,Planner.Step s){return s.screen.equals("item")?has(a,"Add Item"):has(a,"Vendor Registration");}
     private void tick(){
@@ -116,10 +119,10 @@ public final class FormService extends AccessibilityService {
         if(s.kind.equals("manual")){pause(s.label+": "+(s.label.equals("Variations")?variationGuide(s.value):s.value)+". Complete in QuickDash, then Done.");return;}
         if(s.kind.equals("text")){textStep(a,s);return;}
         if(s.kind.equals("select")){
-            if(phase==0){AccessibilityNodeInfo n=findClickable(a,s.label);if(n==null){search(a,s);return;}if(!click(n)){pause("Select "+s.label+": "+s.value);return;}phase=1;scrolls=0;reverse=false;later(350);return;}
+            if(phase==0){AccessibilityNodeInfo n=findClickable(a,s.label);if(n==null){if(s.label.equals("Category")&&selectedCategoryInForm(a,s.value)){note(stepName()+" — category already displayed in form");verified();later(200);return;}search(a,s);return;}if(!click(n)){note(stepName()+" — dropdown click rejected");pause("Select "+s.label+": "+s.value);return;}phase=1;scrolls=0;reverse=false;verifyTries=0;later(500);return;}
             if(phase==1){
                 AccessibilityNodeInfo popup=findOptionList(a,s);
-                if(popup==null){pause("Open the "+s.label+" dropdown and choose "+s.value+"; then Done. The list could not be identified.");return;}
+                if(popup==null){if(++verifyTries<4){later(350);return;}note(stepName()+" — dropdown container not identified");pause("Open the "+s.label+" dropdown and choose "+s.value+"; then Done. The list could not be identified.");return;}
                 List<AccessibilityNodeInfo> options=nodes(popup);
                 AccessibilityNodeInfo n=findClickable(options,s.value);
                 if(n==null){
@@ -127,10 +130,10 @@ public final class FormService extends AccessibilityService {
                     if(!reverse){reverse=true;scrolls=0;if(scrollOptions(popup,false)){later(300);return;}}
                     pause("Select "+s.label+" manually: "+s.value);return;
                 }
-                if(!click(n)){pause("Select "+s.label+" manually: "+s.value);return;}
-                phase=2;later(450);return;
+                if(!click(n)){note(stepName()+" — exact option click rejected");pause("Select "+s.label+" manually: "+s.value);return;}
+                note(stepName()+" — exact option click accepted");phase=2;verifyTries=0;later(650);return;
             }
-            if(findOptionList(a,s)==null&&has(a,s.value)){verified();later(150);}else pause("Verify "+s.label+" selected: "+s.value);return;
+            if(findOptionList(a,s)==null&&(s.label.equals("Category")?selectedCategoryInForm(a,s.value):has(a,s.value))){verified();later(200);return;}if(++verifyTries<4){later(350);return;}note(stepName()+" — selection not visible in closed form");pause("Verify "+s.label+" selected: "+s.value);return;
         }
         if(s.kind.equals("image")){imageStep(a,s);return;}
         if(s.kind.equals("time")){timeStep(a,s);return;}
@@ -149,7 +152,7 @@ public final class FormService extends AccessibilityService {
         return findEditable(a,s.label);
     }
     private static boolean textMatches(AccessibilityNodeInfo n,Planner.Step s){
-        if(n==null||n.isPassword())return false;
+        if(n==null||n.isPassword()||n.isShowingHintText())return false;
         String actual=str(n.getText()).trim(), expected=s.value.trim();
         if(actual.equals(expected))return true;
         if(Arrays.asList("Price","Discount","Quantity","Vat/Tax").contains(s.label)){
@@ -157,38 +160,68 @@ public final class FormService extends AccessibilityService {
         }
         return false;
     }
+    // The optional, explicitly selected keyboard uses the real editor connection,
+    // instead of relying on Flutter accessibility semantics to write menu text.
+    private boolean menuText(Planner.Step s){
+        return s.screen.equals("item")&&Arrays.asList("Name","Description","Price","Discount","Quantity").contains(s.label);
+    }
     private void textStep(List<AccessibilityNodeInfo>a,Planner.Step s){
         AccessibilityNodeInfo n=resolveText(a,s);
         if(phase==0){
             if(n==null){search(a,s);return;}
-            textTarget=n;note(stepName()+" — field found; set-text action="+n.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT));
-            if(textMatches(n,s)){verified();later(200);return;}
-            // Prefer direct text entry before opening the keyboard.
-            if(setText(n,s.value)){phase=1;verifyTries=0;later(500);return;}
-            phase=2;later(100);return;
-        }
-        if(phase==1){
-            if(n!=null&&textMatches(n,s)){verified();later(200);return;}
-            if(++verifyTries<3){later(300);return;}
-            if(textTries>=2){pause("Could not verify "+s.label+". Enter: "+s.value+"; then Done.");return;}
+            textTarget=n;
+            note(stepName()+" — field found; supported set-text="+hasAction(n,AccessibilityNodeInfo.ACTION_SET_TEXT)+"; hint="+n.isShowingHintText());
+            // An accessibility read alone is not evidence that an editor has changed.
             phase=2;later(100);return;
         }
         if(phase==2){
-            if(n==null){pause("Field changed. Locate "+s.label+" and enter "+s.value+", then Done.");return;}
+            if(n==null){pause("Locate "+s.label+" and enter "+s.value+", then Done.");return;}
             textTarget=n;textTries++;
-            // Request input focus on the exact identified, non-password field.
-            boolean focused=n.isFocused()||n.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
-            if(!focused&&n.isClickable())focused=click(n);
-            note(stepName()+" — focus retry "+textTries+" accepted="+focused);
-            phase=3;later(500);return;
+            // Click the actual editor to open its keyboard, rather than assuming
+            // ACTION_FOCUS establishes an input connection in a Flutter app.
+            boolean focused=n.isFocused()||click(n);
+            if(!focused)focused=n.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+            note(stepName()+" — focus attempt "+textTries+" accepted="+focused);
+            phase=3;later(650);return;
         }
         if(phase==3){
-            if(n==null){pause("Enter "+s.label+" manually: "+s.value);return;}
+            if(n==null||!n.isFocused()){
+                if(++verifyTries<3){later(300);return;}
+                note(stepName()+" — input focus not confirmed");
+                pause("Tap the "+s.label+" field, then press Run to retry, or enter "+s.value+" yourself.");return;
+            }
             textTarget=n;
-            boolean accepted=setText(n,s.value);note(stepName()+" — retry set-text accepted="+accepted);
-            if(accepted){phase=1;verifyTries=0;later(500);return;}
-            if(textTries<2){phase=2;later(150);return;}
-            pause("QuickDash rejected text entry. Enter "+s.label+": "+s.value+"; then Done.");
+            if(menuText(s)&&QuickDashKeyboard.available()){
+                String result=QuickDashKeyboard.replace(s.value);
+                note(stepName()+" — keyboard result="+result);
+                if(result.equals("committed")||result.equals("already-matches")){
+                    imeWrite=true;phase=1;verifyTries=0;later(650);return;
+                }
+                // Do not stack additional writes if a keyboard action was uncertain.
+                pause("Keyboard could not confirm "+s.label+". Check the field and enter "+s.value+" if needed.");return;
+            }
+            if(!hasAction(n,AccessibilityNodeInfo.ACTION_SET_TEXT)){
+                note(stepName()+" — no advertised set-text action; keyboard fallback not active");
+                pause("QuickDash does not advertise text entry here. Select QuickDash Text Input in Settings or enter "+s.value+" manually.");return;
+            }
+            boolean accepted=setText(n,s.value);
+            note(stepName()+" — set-text requested; accepted="+accepted);
+            if(!accepted){pause("Enter "+s.label+" manually: "+s.value);return;}
+            imeWrite=false;phase=1;verifyTries=0;later(650);return;
+        }
+        if(phase==1){
+            if(n!=null&&n.isFocused()&&textMatches(n,s)){
+                if(imeWrite&&QuickDashKeyboard.matches(s.value)){
+                    note(stepName()+" — real editor readback matched; visual review required");advance();later(250);return;
+                }
+                if(!imeWrite){
+                    note(stepName()+" — accessibility text matched; operator check required");
+                    pause("Visually check "+s.label+" contains "+s.value+", then Done. If blank, enter it manually.");return;
+                }
+            }
+            if(++verifyTries<4){later(350);return;}
+            note(stepName()+" — editor readback unavailable or mismatch");
+            pause("Check "+s.label+" on screen; expected "+s.value+". Correct it if needed, then Done.");
         }
     }
     // Only open a named QuickDash image control. The Android Photo Picker is
@@ -424,7 +457,8 @@ public final class FormService extends AccessibilityService {
         if(phase==9){adjustPickerHeader(a,s,true,hour,10,wanted);return;}
         if(phase==10){adjustPickerHeader(a,s,false,minute,5,wanted);return;}
         if(phase==1){
-            if(pickerHeader(a,true)!=null&&pickerHeader(a,false)!=null&&pickerValue(pickerHeader(a,true),true)>=0&&pickerValue(pickerHeader(a,false),false)>=0){phase=9;later(100);return;}
+            AccessibilityNodeInfo ph=pickerHeader(a,true),pm=pickerHeader(a,false);note(stepName()+" — picker hour readable="+(pickerValue(ph,true)>=0)+", minute readable="+(pickerValue(pm,false)>=0));
+            if(ph!=null&&pm!=null&&pickerValue(ph,true)>=0&&pickerValue(pm,false)>=0){phase=9;later(100);return;}
             if(timeEditable(a,"Hour")!=null&&timeEditable(a,"Minute")!=null){phase=3;later(100);return;}
             AccessibilityNodeInfo keyboard=firstClickable(a,"Switch to text input","Switch to keyboard input","Enter time","Text input","Keyboard input");
             if(keyboard!=null&&click(keyboard)){phase=2;later(350);return;}
@@ -475,6 +509,14 @@ public final class FormService extends AccessibilityService {
     private static boolean setText(AccessibilityNodeInfo n,String value){Bundle b=new Bundle();b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,value);return n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,b);}
     private static boolean click(AccessibilityNodeInfo n){return n.performAction(AccessibilityNodeInfo.ACTION_CLICK);}
 
+    private static boolean selectedCategoryInForm(List<AccessibilityNodeInfo>a,String value){
+        for(AccessibilityNodeInfo n:a)if(n.isVisibleToUser()&&"android.widget.ScrollView".equals(str(n.getClassName()))){
+            List<AccessibilityNodeInfo> form=nodes(n);
+            if(has(form,"Category"))return false;
+            if(findClickable(form,value)!=null)return true;
+        }
+        return false;
+    }
     // QuickDash renders the Flutter category popup as a separate scrollable View.
     // Identify it by known option descendants, not by screen coordinates.
     private static AccessibilityNodeInfo findOptionList(List<AccessibilityNodeInfo> a,Planner.Step s){

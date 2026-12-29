@@ -75,3 +75,8 @@ The screenshot confirms QuickDash uses Android Photo Picker. Assistant exports a
 ## 0.2.4 text and workflow reliability
 
 Text entry now checks the same accessibility node after the hint disappears, retries with input focus, compares formatted numeric values, and records a value-free run report (Settings > Diagnostics). The runner prioritizes vertical form scrolling over horizontal language tabs. Empty optional manual fields are omitted and other optional manual steps follow automatic fields. No automatic Submit or external photo picker selection. Device verification remains required.
+
+
+## 0.2.5 — experimental real-editor text input
+
+The device operator reported no visible successful entries despite the earlier accessibility report. This build stops calling accessibility readback a confirmed success. Optional QuickDash Text Input uses Android’s editor connection for explicitly initiated menu automation, restricted to the confirmed QuickDash package and non-password menu fields. Enable and select it manually in Settings > Text input; switch back to the regular keyboard when finished. If the editor cannot be confirmed, the runner pauses without repeating uncertain writes. Category and picker diagnostic reasons are more detailed. Requires device testing; not a proven fix.
