@@ -1,11 +1,11 @@
 <resources>
-    <string name="service_description">Fills forms in the QuickDash Store app you explicitly bind. Runs only on request; does not submit forms or send data to a server.</string>
+    <string name="service_description">Fills forms in QuickDash Store on request. Does not submit forms or send data to a server.</string>
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#B98516</item>
+        <item name="android:colorAccent">#216C52</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:statusBarColor">#F8F7F4</item>
-        <item name="android:navigationBarColor">#F8F7F4</item>
+        <item name="android:statusBarColor">#F5F7F5</item>
+        <item name="android:navigationBarColor">#F5F7F5</item>
         <item name="android:windowLightNavigationBar">true</item>
     </style>
 </resources>

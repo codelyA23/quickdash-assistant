@@ -57,9 +57,9 @@ public final class FormService extends AccessibilityService {
         if(!armed||!p.equals(target)){if(running){running=false;H.removeCallbacksAndMessages(null);status="Paused: QuickDash left foreground. Return and press Run.";}hide();return;}show();render();
     }
     private int dp(float n){return (int)(getResources().getDisplayMetrics().density*n+.5f);}
-    private Button btn(String label,Runnable action){Button b=new Button(this);b.setText(label);b.setTextSize(11);b.setAllCaps(false);b.setMinHeight(dp(34));b.setMinimumHeight(dp(34));b.setPadding(dp(5),0,dp(5),0);b.setOnClickListener(v->action.run());return b;}
-    private void show(){if(overlay!=null)return;overlay=new LinearLayout(this);overlay.setOrientation(LinearLayout.VERTICAL);overlay.setPadding(dp(9),dp(5),dp(9),dp(5));GradientDrawable bg=new GradientDrawable();bg.setColor(0xfffcf8eb);bg.setCornerRadius(dp(12));bg.setStroke(dp(1),0xffbc8d25);overlay.setBackground(bg);
-        message=new TextView(this);message.setTextColor(0xff262626);message.setTextSize(12);message.setMaxLines(5);overlay.addView(message);
+    private Button btn(String label,Runnable action){Button b=new Button(this);b.setText(label);b.setTextSize(12);b.setAllCaps(false);b.setTextColor(0xff173f31);b.setMinHeight(dp(34));b.setMinimumHeight(dp(34));b.setPadding(dp(5),0,dp(5),0);b.setOnClickListener(v->action.run());return b;}
+    private void show(){if(overlay!=null)return;overlay=new LinearLayout(this);overlay.setOrientation(LinearLayout.VERTICAL);overlay.setPadding(dp(9),dp(5),dp(9),dp(5));GradientDrawable bg=new GradientDrawable();bg.setColor(0xfff0f7f2);bg.setCornerRadius(dp(16));bg.setStroke(dp(1),0xff5b9276);overlay.setBackground(bg);
+        message=new TextView(this);message.setTextColor(0xff173f31);message.setTextSize(13);message.setMaxLines(5);overlay.addView(message);
         LinearLayout row=new LinearLayout(this);overlay.addView(row);run=btn("Run",()->{if(discover){if(!QUICKDASH.equals(pkg(root()))||!QUICKDASH.equals(candidate)){hide();return;}target=candidate;getSharedPreferences(PREF,0).edit().putString("target",target).apply();discover=false;armed=false;hide();return;}if(finished||steps.isEmpty())return;running=!running;if(running){waiting=false;reset();tick();}else{H.removeCallbacksAndMessages(null);status="Paused — press Run to retry current step";render();}});
         next=btn("Done",()->{if(waiting&&!finished){advance();running=true;tick();}});skip=btn("Skip",()->{if(waiting&&!finished&&!steps.get(index).required){advance();running=true;tick();}});mark=btn("Saved",()->{if(!finished)return;try{Job j=Job.load(this);if(j!=null&&j.id.equals(jobId)){j.saved(this,itemId,true);status="Marked saved by you. Return to Assistant for next item.";armed=false;hide();}}catch(Exception ex){status="Unable to save progress";render();}});inspect=btn("Inspect",this::capture);stop=btn("Stop",this::clear);
         for(Button b:new Button[]{run,next,skip,mark,inspect,stop})row.addView(b,new LinearLayout.LayoutParams(0,dp(42),1));
@@ -89,8 +89,20 @@ public final class FormService extends AccessibilityService {
         }
         if(s.kind.equals("select")){
             if(phase==0){AccessibilityNodeInfo n=findClickable(a,s.label);if(n==null){search(a,s);return;}if(!click(n)){pause("Select "+s.label+": "+s.value);return;}phase=1;scrolls=0;reverse=false;later(350);return;}
-            if(phase==1){AccessibilityNodeInfo n=findClickable(a,s.value);if(n==null){if(scrolls++<8&&scroll(a,!reverse)){later(300);return;}if(!reverse){reverse=true;scrolls=0;if(scroll(a,false)){later(300);return;}}pause("Select "+s.label+" manually: "+s.value);return;}if(!click(n)){pause("Select "+s.label+" manually: "+s.value);return;}phase=2;later(350);return;}
-            if(has(a,s.value)){advance();later(150);}else pause("Verify "+s.label+" selected: "+s.value);return;
+            if(phase==1){
+                AccessibilityNodeInfo popup=findOptionList(a,s);
+                if(popup==null){pause("Open the "+s.label+" dropdown and choose "+s.value+"; then Done. The list could not be identified.");return;}
+                List<AccessibilityNodeInfo> options=nodes(popup);
+                AccessibilityNodeInfo n=findClickable(options,s.value);
+                if(n==null){
+                    if(scrolls++<12&&scrollOptions(popup,!reverse)){later(300);return;}
+                    if(!reverse){reverse=true;scrolls=0;if(scrollOptions(popup,false)){later(300);return;}}
+                    pause("Select "+s.label+" manually: "+s.value);return;
+                }
+                if(!click(n)){pause("Select "+s.label+" manually: "+s.value);return;}
+                phase=2;later(450);return;
+            }
+            if(findOptionList(a,s)==null&&has(a,s.value)){advance();later(150);}else pause("Verify "+s.label+" selected: "+s.value);return;
         }
         if(s.kind.equals("time")){timeStep(a,s);return;}
         pause("Complete "+s.label+" manually");
@@ -202,6 +214,85 @@ public final class FormService extends AccessibilityService {
     private static AccessibilityNodeInfo findClickable(List<AccessibilityNodeInfo>a,String label){List<AccessibilityNodeInfo> h=new ArrayList<>();for(AccessibilityNodeInfo n:a)if(n.isVisibleToUser()&&matches(n,label)){AccessibilityNodeInfo c=clickable(n);if(c!=null&&!h.contains(c))h.add(c);}return h.size()==1?h.get(0):null;}
     private static boolean setText(AccessibilityNodeInfo n,String value){Bundle b=new Bundle();b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,value);return n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,b);}
     private static boolean click(AccessibilityNodeInfo n){return n.performAction(AccessibilityNodeInfo.ACTION_CLICK);}
+
+    // QuickDash renders the Flutter category popup as a separate scrollable View.
+    // Identify it by known option descendants, not by screen coordinates.
+    private static AccessibilityNodeInfo findOptionList(List<AccessibilityNodeInfo> a,Planner.Step s){
+        Set<String> labels=new HashSet<>();
+        if(s.label.equals("Category"))labels.addAll(Job.CATEGORIES);
+        else if(s.label.equals("Discount Type"))labels.addAll(Arrays.asList("Percent","Amount"));
+        else if(s.label.equals("Select module"))labels.addAll(Arrays.asList("Food","Groceries","Retail","Pharmacies","Flowers","Personal Care","Electronics","Baby","Convenience","Pet Supplies","Alcohol","Gourmet"));
+        else labels.add(s.value);
+        // Require a list with known options. Choose the tightest scrollable container.
+        AccessibilityNodeInfo best=null;long bestArea=Long.MAX_VALUE;
+        for(AccessibilityNodeInfo n:a){
+            if(!n.isVisibleToUser()||!n.isScrollable())continue;
+            List<AccessibilityNodeInfo> children=nodes(n);
+            int hits=0;for(String label:labels)if(findClickable(children,label)!=null)hits++;
+            int minimum=labels.size()>1?2:1;
+            if(hits<minimum||has(children,"Price")||has(children,"Nutrition")||has(children,"Store Name"))continue;
+            android.graphics.Rect b=new android.graphics.Rect();n.getBoundsInScreen(b);long area=(long)b.width()*b.height();
+            if(area>0&&area<bestArea){best=n;bestArea=area;}
+        }
+        if(best!=null)return best;
+        if(s.label.equals("Sub Category")||s.label.equals("Subcategory")){
+            AccessibilityNodeInfo candidate=subcategoryPopup(a);
+            if(candidate!=null&&findClickable(nodes(candidate),s.value)!=null)return candidate;
+            return null;
+        }
+        // Non-scrollable short option lists: group the two or more exact options.
+        if(labels.size()>1){
+            for(AccessibilityNodeInfo n:a){
+                if(!n.isVisibleToUser()||n.isEditable()||n.isClickable()||n.getChildCount()<2)continue;
+                List<AccessibilityNodeInfo> children=nodes(n);
+                if(children.size()>30||has(children,"Category")||has(children,"Price")||has(children,"Nutrition")||has(children,"Vendor Registration")||has(children,"Store Name"))continue;
+                int hits=0;for(String label:labels)if(findClickable(children,label)!=null)hits++;
+                if(hits<2)continue;
+                android.graphics.Rect b=new android.graphics.Rect();n.getBoundsInScreen(b);long area=(long)b.width()*b.height();
+                if(area>0&&area<bestArea){best=n;bestArea=area;}
+            }
+        }
+        return best;
+    }
+    // In the captured Add Item screen, the popup is a separate View outside the
+    // form ScrollView, containing a vertical group of clickable option rows.
+    private static AccessibilityNodeInfo subcategoryPopup(List<AccessibilityNodeInfo> a){
+        if(!has(a,"Add Item")||!(has(a,"Sub Category")||has(a,"Subcategory")))return null;
+        AccessibilityNodeInfo best=null;long area=Long.MAX_VALUE;
+        for(AccessibilityNodeInfo n:a){
+            if(!n.isVisibleToUser()||n.isEditable()||n.isClickable()||n.getChildCount()<2)continue;
+            boolean inForm=false;
+            AccessibilityNodeInfo ancestor=n;
+            for(int k=0;ancestor!=null&&k<35;k++,ancestor=ancestor.getParent())
+                if("android.widget.ScrollView".equals(str(ancestor.getClassName()))){inForm=true;break;}
+            if(inForm)continue;
+            List<AccessibilityNodeInfo> sub=nodes(n);
+            if(has(sub,"Add Item")||has(sub,"Submit")||has(sub,"Sub Category")||has(sub,"Price")||has(sub,"Nutrition"))continue;
+            int rows=0;boolean valid=true;
+            for(int j=0;j<n.getChildCount();j++){
+                AccessibilityNodeInfo child=n.getChild(j);
+                if(child==null||!child.isVisibleToUser())continue;
+                if(!child.isClickable()||child.isEditable()||child.isPassword()||!"android.view.View".equals(str(child.getClassName()))){valid=false;break;}
+                rows++;
+            }
+            if(!valid||rows<2)continue;
+            android.graphics.Rect b=new android.graphics.Rect();n.getBoundsInScreen(b);long sz=(long)b.width()*b.height();
+            if(sz>0&&sz<area){best=n;area=sz;}
+        }
+        return best;
+    }
+    private static String safeOptionLabel(AccessibilityNodeInfo n){
+        if(n==null||n.isEditable()||n.isPassword()||!n.isClickable())return "";
+        for(CharSequence q:new CharSequence[]{n.getText(),n.getContentDescription()}){
+            String v=str(q).trim();
+            if(v.matches("[\\p{L}\\p{M}][\\p{L}\\p{M}0-9 &'()/,.-]{0,79}")&&!v.matches(".*[0-9]{5,}.*"))return v;
+        }
+        return "";
+    }
+    private static boolean scrollOptions(AccessibilityNodeInfo popup,boolean forward){
+        if(!popup.isScrollable())return false;
+        return popup.performAction(forward?AccessibilityNodeInfo.ACTION_SCROLL_FORWARD:AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
+    }
     private static boolean scroll(List<AccessibilityNodeInfo>a,boolean forward){for(int i=a.size()-1;i>=0;i--){AccessibilityNodeInfo n=a.get(i);if(n.isVisibleToUser()&&n.isScrollable()&&n.performAction(forward?AccessibilityNodeInfo.ACTION_SCROLL_FORWARD:AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD))return true;}return false;}
-    private void capture(){AccessibilityNodeInfo r=root();if(!target.equals(pkg(r)))return;StringBuilder b=new StringBuilder("Package: "+target+"\nAccessibility structure (editable values omitted)\n");Set<String> known=new HashSet<>(Arrays.asList("Name","Description","Price","Category","Sub Category","Quantity","Discount Type","Discount","Add Item","Vendor Registration","Available Time Starts","Available Time Ends","Variation","Addons","Tag","Nutrition","Allergic Ingredients","Store Name","Address","City","State","Postal Code","First name","Last name","Phone","E-mail","Select module","Select zone","Select Time","Submit","Add new Option","Add New Variation","Single","Multiple","Required","AM","PM","OK","Hour","Minute","Thumbnail Image","Item Images","Maximum Purchase Quantity","Max Purchase Quantity","Available Quantity","Stock Quantity","Food Type","Veg","Non Veg","Select hour","Select hours","Select minute","Select minutes","Hours","Minutes","Select time","Switch to text input","Switch to keyboard input","Enter time","Text input","Keyboard input","Cancel","Confirm","Subcategory","Select Subcategory","Add"));List<AccessibilityNodeInfo> all=nodes(r);boolean picker=timeDialog(all);for(AccessibilityNodeInfo n:all){if(!n.isVisibleToUser())continue;String h="";for(String label:known)if(matches(n,label)){h=label;break;}if(h.isEmpty())for(String label:Job.CATEGORIES)if(matches(n,label)){h=label;break;}if(h.isEmpty()&&picker&&!n.isEditable()&&!n.isPassword()){for(CharSequence q:new CharSequence[]{n.getText(),n.getContentDescription()}){String v=str(q).toLowerCase(Locale.ROOT).trim();if(v.matches("(?:select )?[0-9]{1,2}(?: hours?| minutes?)?")){h=v;break;}}}android.graphics.Rect rect=new android.graphics.Rect();n.getBoundsInScreen(rect);b.append(str(n.getClassName())).append(" label=").append(h).append(" editable=").append(editable(n)).append(" clickable=").append(n.isClickable()).append(" scrollable=").append(n.isScrollable()).append(" selected=").append(n.isSelected()).append(" checked=").append(n.isCheckable()?n.isChecked():"n/a").append(" bounds=").append(rect.toShortString()).append('\n');}getSharedPreferences(PREF,0).edit().putString("inspection",b.toString()).apply();status="Inspector report captured locally. Open Assistant to copy it.";render();}
+    private void capture(){AccessibilityNodeInfo r=root();if(!target.equals(pkg(r)))return;StringBuilder b=new StringBuilder("Package: "+target+"\nAccessibility structure (editable values omitted)\n");Set<String> known=new HashSet<>(Arrays.asList("Name","Description","Price","Category","Sub Category","Quantity","Discount Type","Discount","Add Item","Vendor Registration","Available Time Starts","Available Time Ends","Variation","Addons","Tag","Nutrition","Allergic Ingredients","Store Name","Address","City","State","Postal Code","First name","Last name","Phone","E-mail","Select module","Select zone","Select Time","Submit","Add new Option","Add New Variation","Single","Multiple","Required","AM","PM","OK","Hour","Minute","Thumbnail Image","Item Images","Maximum Purchase Quantity","Max Purchase Quantity","Available Quantity","Stock Quantity","Food Type","Veg","Non Veg","Select hour","Select hours","Select minute","Select minutes","Hours","Minutes","Select time","Switch to text input","Switch to keyboard input","Enter time","Text input","Keyboard input","Cancel","Confirm","Subcategory","Select Subcategory","Add"));List<AccessibilityNodeInfo> all=nodes(r);boolean picker=timeDialog(all);AccessibilityNodeInfo subPopup=subcategoryPopup(all);List<AccessibilityNodeInfo> optionNodes=subPopup==null?Collections.emptyList():nodes(subPopup);for(AccessibilityNodeInfo n:all){if(!n.isVisibleToUser())continue;String h="";for(String label:known)if(matches(n,label)){h=label;break;}if(h.isEmpty())for(String label:Job.CATEGORIES)if(matches(n,label)){h=label;break;}if(h.isEmpty()&&optionNodes.contains(n))h=safeOptionLabel(n);if(h.isEmpty()&&picker&&!n.isEditable()&&!n.isPassword()){for(CharSequence q:new CharSequence[]{n.getText(),n.getContentDescription()}){String v=str(q).toLowerCase(Locale.ROOT).trim();if(v.matches("(?:select )?[0-9]{1,2}(?: hours?| minutes?)?")){h=v;break;}}}android.graphics.Rect rect=new android.graphics.Rect();n.getBoundsInScreen(rect);b.append(str(n.getClassName())).append(" label=").append(h).append(" editable=").append(editable(n)).append(" clickable=").append(n.isClickable()).append(" scrollable=").append(n.isScrollable()).append(" selected=").append(n.isSelected()).append(" checked=").append(n.isCheckable()?n.isChecked():"n/a").append(" bounds=").append(rect.toShortString()).append('\n');}getSharedPreferences(PREF,0).edit().putString("inspection",b.toString()).apply();status="Inspector report captured locally. Open Assistant to copy it.";render();}
 }

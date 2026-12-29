@@ -61,3 +61,7 @@ See `PACKAGE_FORMAT.md` and `examples/manifest.json`. This build uses **one root
 - All Android XML documents parsed successfully.
 - Desktop QDP preflight: example JSON and ZIP pass; see `tools/validate_qdp.py`. Negative tests reject invalid IDs, paths, credentials and prices.
 - Android SDK/Gradle unavailable in the authoring environment; Google SDK download unavailable. No APK, emulator run, real QuickDash accessibility test or end-to-end upload was produced. Build workflow included but not executed.
+
+## 0.2.0 update
+
+The workspace now includes a compact dashboard, menu search and status filters, image previews, and native time selection for defaults. Category list automation is scoped to the QuickDash popup. Unknown subcategories remain manual unless an exact accessible option can be identified. See [stable APK signing](SIGNING.md) for installation/update conflicts. APK artifacts include SHA-256 and signing certificate details.

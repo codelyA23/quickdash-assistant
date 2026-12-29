@@ -1,4 +1,5 @@
 plugins { id 'com.android.application' }
+def signingPath = System.getenv('QD_KEYSTORE_PATH')
 android {
     namespace 'com.muhhammaddu.quickdashassistant'
     compileSdk 35
@@ -6,8 +7,27 @@ android {
         applicationId 'com.muhhammaddu.quickdashassistant'
         minSdk 29
         targetSdk 34
-        versionCode 2
-        versionName '0.1.1'
+        versionCode 3
+        versionName '0.2.0'
+    }
+    signingConfigs {
+        if (signingPath) {
+            persistent {
+                storeFile file(signingPath)
+                storePassword System.getenv('QD_STORE_PASSWORD')
+                keyAlias System.getenv('QD_KEY_ALIAS')
+                keyPassword System.getenv('QD_KEY_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        debug {
+            if (signingPath) signingConfig signingConfigs.persistent
+        }
+        release {
+            if (signingPath) signingConfig signingConfigs.persistent
+            minifyEnabled false
+        }
     }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
