@@ -16,6 +16,7 @@ public final class FormService extends AccessibilityService {
     static FormService instance;
     static final Handler H=new Handler(Looper.getMainLooper());
     static final String PREF="automation";
+    static final String QUICKDASH="com.quickedash.partner";
     private boolean discover=false, armed=false, running=false, waiting=false, finished=false;
     private String target="", candidate="", title="", jobId="", itemId="", status="Open QuickDash and press Run";
     private int index=0, phase=0, scrolls=0;
@@ -25,7 +26,7 @@ public final class FormService extends AccessibilityService {
     private WindowManager wm;
     static boolean connected(){return instance!=null;}
     static void cancel(){if(instance!=null)instance.clear();}
-    static String target(Context c){return c.getSharedPreferences(PREF,0).getString("target","");}
+    static String target(Context c){return QUICKDASH.equals(c.getSharedPreferences(PREF,0).getString("target",""))?QUICKDASH:"";}
     static void discover(){if(instance!=null){instance.clear();instance.discover=true;instance.status="Confirm this is QuickDash Store";instance.refresh();}}
     static void arm(String j,String i,String t,List<Planner.Step> s){if(instance!=null){FormService f=instance;f.clear();f.jobId=j;f.itemId=i;f.title=t;f.steps=new ArrayList<>(s);f.target=target(f);f.armed=true;f.status="Open the correct form, then press Run";f.refresh();}}
     static void inspector(){if(instance!=null){FormService f=instance;f.clear();f.target=target(f);f.armed=true;f.title="Screen inspector";f.status="Open a QuickDash screen and tap Inspect";f.refresh();}}
@@ -40,19 +41,26 @@ public final class FormService extends AccessibilityService {
     private static String str(CharSequence t){return t==null?"":t.toString();}
     private static List<AccessibilityNodeInfo> nodes(AccessibilityNodeInfo r){List<AccessibilityNodeInfo> a=new ArrayList<>();walk(r,a,0);return a;}
     private static void walk(AccessibilityNodeInfo n,List<AccessibilityNodeInfo>a,int depth){if(n==null||depth>35||a.size()>1300)return;a.add(n);for(int i=0;i<n.getChildCount();i++)walk(n.getChild(i),a,depth+1);}
-    private static boolean matches(AccessibilityNodeInfo n,String label){String x=norm(label);return !x.isEmpty()&&(x.equals(norm(n.getText()))||x.equals(norm(n.getContentDescription()))||x.equals(norm(n.getHintText())));}
+    private static boolean matches(AccessibilityNodeInfo n,String label){
+        String x=norm(label); if(x.isEmpty()||n.isPassword())return false;
+        String[] keys={norm(n.getText()),norm(n.getContentDescription()),norm(n.getHintText())};
+        for(String k:keys)if(x.equals(k))return true;
+        if(x.equals("quantity"))for(String k:keys)if(k.equals("maximum purchase quantity".replace(" ",""))||k.equals("maxpurchasequantity")||k.equals("availablequantity")||k.equals("stockquantity"))return true;
+        if(x.equals("subcategory"))for(String k:keys)if(k.equals("selectsubcategory"))return true;
+        return false;
+    }
     private static boolean has(List<AccessibilityNodeInfo> a,String label){for(AccessibilityNodeInfo n:a)if(n.isVisibleToUser()&&matches(n,label))return true;return false;}
     private static boolean known(List<AccessibilityNodeInfo> a){return has(a,"Quickedash Store")||has(a,"QuickDash Store")||has(a,"Add Item")||has(a,"Vendor Registration");}
     private void refresh(){
         AccessibilityNodeInfo r=root();String p=pkg(r);if(p.isEmpty()||p.equals(getPackageName())){hide();return;}
-        if(discover){if(!known(nodes(r))){hide();return;}candidate=p;show();render();return;}
+        if(discover){if(!QUICKDASH.equals(p)||!known(nodes(r))){hide();return;}candidate=p;show();render();return;}
         if(!armed||!p.equals(target)){if(running){running=false;H.removeCallbacksAndMessages(null);status="Paused: QuickDash left foreground. Return and press Run.";}hide();return;}show();render();
     }
     private int dp(float n){return (int)(getResources().getDisplayMetrics().density*n+.5f);}
     private Button btn(String label,Runnable action){Button b=new Button(this);b.setText(label);b.setTextSize(11);b.setAllCaps(false);b.setMinHeight(dp(34));b.setMinimumHeight(dp(34));b.setPadding(dp(5),0,dp(5),0);b.setOnClickListener(v->action.run());return b;}
     private void show(){if(overlay!=null)return;overlay=new LinearLayout(this);overlay.setOrientation(LinearLayout.VERTICAL);overlay.setPadding(dp(9),dp(5),dp(9),dp(5));GradientDrawable bg=new GradientDrawable();bg.setColor(0xfffcf8eb);bg.setCornerRadius(dp(12));bg.setStroke(dp(1),0xffbc8d25);overlay.setBackground(bg);
         message=new TextView(this);message.setTextColor(0xff262626);message.setTextSize(12);message.setMaxLines(5);overlay.addView(message);
-        LinearLayout row=new LinearLayout(this);overlay.addView(row);run=btn("Run",()->{if(discover){target=candidate;getSharedPreferences(PREF,0).edit().putString("target",target).apply();discover=false;armed=false;hide();return;}if(finished||steps.isEmpty())return;running=!running;if(running){waiting=false;reset();tick();}else{H.removeCallbacksAndMessages(null);status="Paused — press Run to retry current step";render();}});
+        LinearLayout row=new LinearLayout(this);overlay.addView(row);run=btn("Run",()->{if(discover){if(!QUICKDASH.equals(pkg(root()))||!QUICKDASH.equals(candidate)){hide();return;}target=candidate;getSharedPreferences(PREF,0).edit().putString("target",target).apply();discover=false;armed=false;hide();return;}if(finished||steps.isEmpty())return;running=!running;if(running){waiting=false;reset();tick();}else{H.removeCallbacksAndMessages(null);status="Paused — press Run to retry current step";render();}});
         next=btn("Done",()->{if(waiting&&!finished){advance();running=true;tick();}});skip=btn("Skip",()->{if(waiting&&!finished&&!steps.get(index).required){advance();running=true;tick();}});mark=btn("Saved",()->{if(!finished)return;try{Job j=Job.load(this);if(j!=null&&j.id.equals(jobId)){j.saved(this,itemId,true);status="Marked saved by you. Return to Assistant for next item.";armed=false;hide();}}catch(Exception ex){status="Unable to save progress";render();}});inspect=btn("Inspect",this::capture);stop=btn("Stop",this::clear);
         for(Button b:new Button[]{run,next,skip,mark,inspect,stop})row.addView(b,new LinearLayout.LayoutParams(0,dp(42),1));
         WindowManager.LayoutParams lp=new WindowManager.LayoutParams(Math.min(getResources().getDisplayMetrics().widthPixels-dp(16),dp(380)),WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,PixelFormat.TRANSLUCENT);lp.gravity=Gravity.TOP|Gravity.CENTER_HORIZONTAL;lp.y=dp(45);try{wm.addView(overlay,lp);}catch(Exception ex){overlay=null;}
@@ -70,7 +78,7 @@ public final class FormService extends AccessibilityService {
         Planner.Step s=steps.get(index);List<AccessibilityNodeInfo>a=nodes(r);status=s.label+"…";render();
         if(s.kind.equals("review")&&!screen(a,s)){pause("Open the expected form for review, then press Run.");return;}
         if(s.kind.equals("review")){running=false;finished=true;waiting=false;status=s.value+" Tap Saved only after QuickDash confirms.";render();return;}
-        if(phase==0&&!screen(a,s)){pause("Open the correct QuickDash form. "+s.label+" — then press Run to retry.");return;}
+        if(phase==0&&!screen(a,s)&&!(s.kind.equals("time")&&timeDialog(a))){pause("Open the correct QuickDash form. "+s.label+" — then press Run to retry.");return;}
         if(s.kind.equals("transition")){pause(s.value);return;}
         if(s.kind.equals("manual")){pause(s.label+": "+s.value+". Complete in QuickDash, then Done.");return;}
         if(s.kind.equals("text")){
@@ -81,22 +89,106 @@ public final class FormService extends AccessibilityService {
         }
         if(s.kind.equals("select")){
             if(phase==0){AccessibilityNodeInfo n=findClickable(a,s.label);if(n==null){search(a,s);return;}if(!click(n)){pause("Select "+s.label+": "+s.value);return;}phase=1;scrolls=0;reverse=false;later(350);return;}
-            if(phase==1){AccessibilityNodeInfo n=findClickable(a,s.value);if(n==null){if(scrolls++<8&&scroll(a,true)){later(300);return;}pause("Select "+s.label+" manually: "+s.value);return;}if(!click(n)){pause("Select "+s.label+" manually: "+s.value);return;}phase=2;later(350);return;}
+            if(phase==1){AccessibilityNodeInfo n=findClickable(a,s.value);if(n==null){if(scrolls++<8&&scroll(a,!reverse)){later(300);return;}if(!reverse){reverse=true;scrolls=0;if(scroll(a,false)){later(300);return;}}pause("Select "+s.label+" manually: "+s.value);return;}if(!click(n)){pause("Select "+s.label+" manually: "+s.value);return;}phase=2;later(350);return;}
             if(has(a,s.value)){advance();later(150);}else pause("Verify "+s.label+" selected: "+s.value);return;
         }
-        if(s.kind.equals("time")){
-            if(phase==0){AccessibilityNodeInfo n=findClickable(a,s.label);if(n==null){search(a,s);return;}if(!click(n)){pause("Set "+s.label+" to "+formatTime(s.value));return;}phase=1;later(400);return;}
-            if(phase==1){ // Only use an explicitly exposed text-entry mode; do not guess clock positions.
-                AccessibilityNodeInfo h=findEditable(a,"Hour"),m=findEditable(a,"Minute");
-                if(h==null||m==null){AccessibilityNodeInfo keyboard=findClickable(a,"Switch to text input");if(keyboard==null)keyboard=findClickable(a,"Switch to keyboard input");if(keyboard!=null&&click(keyboard)){phase=2;later(350);return;}pause("Set "+s.label+" to "+formatTime(s.value)+"; confirm in QuickDash, then Done.");return;}
-                phase=2;
+        if(s.kind.equals("time")){timeStep(a,s);return;}
+        pause("Complete "+s.label+" manually");
+    }
+
+    // Require a recognisable picker with explicit AM/PM and a confirmation control.
+    // Never use bare numeric buttons elsewhere in the form.
+    private static boolean timeDialog(List<AccessibilityNodeInfo>a){
+        return has(a,"AM")&&has(a,"PM")&&(has(a,"OK")||has(a,"Confirm"));
+    }
+    private static AccessibilityNodeInfo firstClickable(List<AccessibilityNodeInfo>a,String... labels){
+        for(String l:labels){AccessibilityNodeInfo n=findClickable(a,l);if(n!=null)return n;}return null;
+    }
+    private static AccessibilityNodeInfo timeEditable(List<AccessibilityNodeInfo>a,String unit){
+        AccessibilityNodeInfo n=findEditable(a,unit);if(n!=null)return n;
+        return findEditable(a,unit.equals("Hour")?"Hours":"Minutes");
+    }
+    private static AccessibilityNodeInfo dialChoice(List<AccessibilityNodeInfo>a,int number,String unit){
+        String singular=unit.equals("hour")?"hour":"minute", plural=singular+"s";
+        String n=String.valueOf(number), pad=String.format(Locale.ROOT,"%02d",number);
+        // Only unit-qualified accessibility labels; no guessed clock coordinates.
+        return firstClickable(a,n+" "+singular,n+" "+plural,pad+" "+singular,pad+" "+plural,
+                "Select "+n+" "+singular,"Select "+n+" "+plural,
+                "Select "+pad+" "+singular,"Select "+pad+" "+plural);
+    }
+    private static boolean fieldTimeMatches(List<AccessibilityNodeInfo>a,String label,String expected){
+        String want=norm(formatTime(expected));String padded=norm(expected);
+        for(AccessibilityNodeInfo n:a){
+            if(!n.isVisibleToUser()||!matches(n,label))continue;
+            for(CharSequence q:new CharSequence[]{n.getText(),n.getContentDescription(),(android.os.Build.VERSION.SDK_INT>=30?n.getStateDescription():null)}){
+                String x=norm(q);if(x.equals(want)||x.equals(padded)||x.equals(norm(label)+want)||x.equals(norm(label)+padded))return true;
             }
-            if(phase==2){AccessibilityNodeInfo h=findEditable(a,"Hour"),m=findEditable(a,"Minute");if(h==null||m==null){pause("Set "+s.label+" to "+formatTime(s.value));return;}
-                String[] t=s.value.split(":");if(t.length!=2){pause("Invalid time; set manually");return;}int hour=Integer.parseInt(t[0]);String hh=String.valueOf(hour%12==0?12:hour%12),period=hour>=12?"PM":"AM";AccessibilityNodeInfo ampm=findClickable(a,period);
-                if(ampm==null||!setText(h,hh)||!setText(m,t[1])||!click(ampm)){pause("Set "+s.label+" to "+formatTime(s.value));return;}pause("Check "+s.label+" is "+formatTime(s.value)+", tap OK in QuickDash, then Done.");return;
+            // A labelled picker may have the selected time as a sibling in a compact container.
+            AccessibilityNodeInfo p=n.getParent();if(p!=null&&p.getChildCount()<=5){
+                List<AccessibilityNodeInfo> sub=nodes(p);
+                if(sub.size()<=10&&!has(sub,label.equals("Available Time Starts")?"Available Time Ends":"Available Time Starts")
+                    &&(has(sub,formatTime(expected))||has(sub,expected)))return true;
             }
         }
-        pause("Complete "+s.label+" manually");
+        return false;
+    }
+    private static boolean numericEquals(AccessibilityNodeInfo n,int expected){
+        try{return n!=null&&Integer.parseInt(str(n.getText()).trim())==expected;}catch(Exception e){return false;}
+    }
+    private static boolean selected(AccessibilityNodeInfo n){return n!=null&&(n.isSelected()||n.isChecked()||norm((android.os.Build.VERSION.SDK_INT>=30?n.getStateDescription():null)).equals("selected"));}
+    private void timeStep(List<AccessibilityNodeInfo>a,Planner.Step s){
+        if(!s.value.matches("(?:[01][0-9]|2[0-3]):[0-5][0-9]")){pause("Invalid time for "+s.label);return;}
+        String[] t=s.value.split(":");int h24=Integer.parseInt(t[0]), hour=h24%12==0?12:h24%12, minute=Integer.parseInt(t[1]);
+        String period=h24>=12?"PM":"AM", wanted=formatTime(s.value);
+        if(phase==0){
+            if(!timeDialog(a)&&fieldTimeMatches(a,s.label,s.value)){advance();later(150);return;}
+            if(timeDialog(a)){phase=1;later(100);return;}
+            AccessibilityNodeInfo n=findClickable(a,s.label);if(n==null){search(a,s);return;}
+            if(!click(n)){pause("Open "+s.label+" and set "+wanted);return;}phase=1;later(450);return;
+        }
+        if(phase==8){
+            if(!timeDialog(a)&&fieldTimeMatches(a,s.label,s.value)){advance();later(150);return;}
+            pause("Verify "+s.label+" shows "+wanted+"; tap Done only when correct.");return;
+        }
+        if(!timeDialog(a)){pause("Open "+s.label+" and set hour "+hour+", minute "+t[1]+", "+period+". Then Done.");return;}
+        status=s.label+": "+wanted+" — "+(phase<=3?"hour":phase==4?"minute":phase==5?"AM / PM":"verify");render();
+        if(phase==1){
+            if(timeEditable(a,"Hour")!=null&&timeEditable(a,"Minute")!=null){phase=3;later(100);return;}
+            AccessibilityNodeInfo keyboard=firstClickable(a,"Switch to text input","Switch to keyboard input","Enter time","Text input","Keyboard input");
+            if(keyboard!=null&&click(keyboard)){phase=2;later(350);return;}
+            // Native dial support when hour/minute options expose explicit unit labels.
+            AccessibilityNodeInfo choice=dialChoice(a,hour,"hour");
+            if(choice!=null&&click(choice)){phase=4;later(350);return;}
+            AccessibilityNodeInfo hours=firstClickable(a,"Select hours","Select hour","Hour","Hours");
+            if(hours!=null&&click(hours)){phase=7;later(300);return;}
+            pause("Set hour "+hour+", minute "+t[1]+", "+period+" manually, then OK and Done. Inspect the open picker if you want dial support.");return;
+        }
+        if(phase==2){if(timeEditable(a,"Hour")==null||timeEditable(a,"Minute")==null){pause("Set "+wanted+" in the picker, then OK and Done.");return;}phase=3;later(100);return;}
+        if(phase==7){AccessibilityNodeInfo n=dialChoice(a,hour,"hour");if(n==null||!click(n)){pause("Select hour "+hour+", minute "+t[1]+", "+period+", then OK and Done.");return;}phase=4;later(350);return;}
+        if(phase==3){
+            AccessibilityNodeInfo n=timeEditable(a,"Hour");if(n==null||(!numericEquals(n,hour)&&!setText(n,String.valueOf(hour)))){pause("Enter hour "+hour+" manually, then complete "+wanted+".");return;}
+            phase=4;later(300);return;
+        }
+        if(phase==4){
+            AccessibilityNodeInfo n=timeEditable(a,"Minute");
+            if(n!=null){if(!numericEquals(n,minute)&&!setText(n,t[1])){pause("Enter minute "+t[1]+" manually, then complete "+wanted+".");return;}}
+            else {n=dialChoice(a,minute,"minute");if(n==null||!click(n)){pause("Select minute "+t[1]+" and "+period+", then OK and Done.");return;}}
+            phase=5;later(300);return;
+        }
+        if(phase==5){
+            AccessibilityNodeInfo n=findClickable(a,period);
+            if(n==null||(!selected(n)&&!click(n))){pause("Select "+period+", confirm "+wanted+", then OK and Done.");return;}
+            phase=6;later(300);return;
+        }
+        if(phase==6){
+            boolean hh=numericEquals(timeEditable(a,"Hour"),hour)||selected(dialChoice(a,hour,"hour"));
+            boolean mm=numericEquals(timeEditable(a,"Minute"),minute)||selected(dialChoice(a,minute,"minute"));
+            boolean pp=selected(findClickable(a,period));
+            AccessibilityNodeInfo ok=firstClickable(a,"OK","Confirm");
+            if(hh&&mm&&pp&&ok!=null&&click(ok)){phase=8;later(450);return;}
+            pause("Check hour "+hour+", minute "+t[1]+", "+period+". Tap OK in QuickDash, then Done.");return;
+        }
+        pause("Set "+wanted+" manually, then Done.");
     }
     private static String formatTime(String v){try{String[] t=v.split(":");int h=Integer.parseInt(t[0]);return (h%12==0?12:h%12)+":"+t[1]+(h>=12?" PM":" AM");}catch(Exception e){return v;}}
     private void search(List<AccessibilityNodeInfo>a,Planner.Step s){if(scrolls++<9&&scroll(a,!reverse)){later(280);return;}if(!reverse){reverse=true;scrolls=0;if(scroll(a,false)){later(280);return;}}pause("Could not locate "+s.label+". Enter/select "+s.value+" manually, or scroll and press Run to retry.");}
@@ -111,5 +203,5 @@ public final class FormService extends AccessibilityService {
     private static boolean setText(AccessibilityNodeInfo n,String value){Bundle b=new Bundle();b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,value);return n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,b);}
     private static boolean click(AccessibilityNodeInfo n){return n.performAction(AccessibilityNodeInfo.ACTION_CLICK);}
     private static boolean scroll(List<AccessibilityNodeInfo>a,boolean forward){for(int i=a.size()-1;i>=0;i--){AccessibilityNodeInfo n=a.get(i);if(n.isVisibleToUser()&&n.isScrollable()&&n.performAction(forward?AccessibilityNodeInfo.ACTION_SCROLL_FORWARD:AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD))return true;}return false;}
-    private void capture(){AccessibilityNodeInfo r=root();if(!target.equals(pkg(r)))return;StringBuilder b=new StringBuilder("Package: "+target+"\nAccessibility structure (editable values omitted)\n");Set<String> known=new HashSet<>(Arrays.asList("Name","Description","Price","Category","Sub Category","Quantity","Discount Type","Discount","Add Item","Vendor Registration","Available Time Starts","Available Time Ends","Variation","Addons","Tag","Nutrition","Allergic Ingredients","Store Name","Address","City","State","Postal Code","First name","Last name","Phone","E-mail","Select module","Select zone","Select Time","Submit","Add new Option","Add New Variation","Single","Multiple","Required","AM","PM","OK","Hour","Minute","Thumbnail Image","Item Images"));for(AccessibilityNodeInfo n:nodes(r)){if(!n.isVisibleToUser())continue;String h="";for(String label:known)if(matches(n,label)){h=label;break;}if(h.isEmpty())for(String label:Job.CATEGORIES)if(matches(n,label)){h=label;break;}android.graphics.Rect rect=new android.graphics.Rect();n.getBoundsInScreen(rect);b.append(str(n.getClassName())).append(" label=").append(h).append(" editable=").append(editable(n)).append(" clickable=").append(n.isClickable()).append(" scrollable=").append(n.isScrollable()).append(" bounds=").append(rect.toShortString()).append('\n');}getSharedPreferences(PREF,0).edit().putString("inspection",b.toString()).apply();status="Inspector report captured locally. Open Assistant to copy it.";render();}
+    private void capture(){AccessibilityNodeInfo r=root();if(!target.equals(pkg(r)))return;StringBuilder b=new StringBuilder("Package: "+target+"\nAccessibility structure (editable values omitted)\n");Set<String> known=new HashSet<>(Arrays.asList("Name","Description","Price","Category","Sub Category","Quantity","Discount Type","Discount","Add Item","Vendor Registration","Available Time Starts","Available Time Ends","Variation","Addons","Tag","Nutrition","Allergic Ingredients","Store Name","Address","City","State","Postal Code","First name","Last name","Phone","E-mail","Select module","Select zone","Select Time","Submit","Add new Option","Add New Variation","Single","Multiple","Required","AM","PM","OK","Hour","Minute","Thumbnail Image","Item Images","Maximum Purchase Quantity","Max Purchase Quantity","Available Quantity","Stock Quantity","Food Type","Veg","Non Veg","Select hour","Select hours","Select minute","Select minutes","Hours","Minutes","Select time","Switch to text input","Switch to keyboard input","Enter time","Text input","Keyboard input","Cancel","Confirm","Subcategory","Select Subcategory","Add"));List<AccessibilityNodeInfo> all=nodes(r);boolean picker=timeDialog(all);for(AccessibilityNodeInfo n:all){if(!n.isVisibleToUser())continue;String h="";for(String label:known)if(matches(n,label)){h=label;break;}if(h.isEmpty())for(String label:Job.CATEGORIES)if(matches(n,label)){h=label;break;}if(h.isEmpty()&&picker&&!n.isEditable()&&!n.isPassword()){for(CharSequence q:new CharSequence[]{n.getText(),n.getContentDescription()}){String v=str(q).toLowerCase(Locale.ROOT).trim();if(v.matches("(?:select )?[0-9]{1,2}(?: hours?| minutes?)?")){h=v;break;}}}android.graphics.Rect rect=new android.graphics.Rect();n.getBoundsInScreen(rect);b.append(str(n.getClassName())).append(" label=").append(h).append(" editable=").append(editable(n)).append(" clickable=").append(n.isClickable()).append(" scrollable=").append(n.isScrollable()).append(" selected=").append(n.isSelected()).append(" checked=").append(n.isCheckable()?n.isChecked():"n/a").append(" bounds=").append(rect.toShortString()).append('\n');}getSharedPreferences(PREF,0).edit().putString("inspection",b.toString()).apply();status="Inspector report captured locally. Open Assistant to copy it.";render();}
 }
