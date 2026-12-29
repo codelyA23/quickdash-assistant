@@ -29,7 +29,7 @@ final class Planner {
     static void add(List<Step> a,Job j,JSONObject i,String f,String label,String kind,boolean req){
         String m=mode(j,i,f); Object val=value(j,i,f);
         if(m.equals("disabled")){if(req)a.add(new Step("manual",label,"Required field disabled; enter it yourself",true,"item"));return;}
-        if(m.equals("manual")){a.add(new Step("manual",label,blank(val)?"":val.toString(),req,"item"));return;}
+        if(m.equals("manual")){if(req||!blank(val))a.add(new Step("manual",label,blank(val)?"":val.toString(),req,"item"));return;}
         if(blank(val)){if(req)a.add(new Step("manual",label,"Missing value",true,"item"));return;}
         a.add(new Step(kind,label,val.toString(),req,"item"));
     }
@@ -59,6 +59,8 @@ final class Planner {
         String th=mode(j,i,"thumbnail"); if(!th.equals("disabled"))a.add(new Step(!th.equals("manual")&&!thumb.isEmpty()?"image":"manual","Thumbnail Image",thumb.isEmpty()?"Choose an approved image, if required":(imageNames.isEmpty()?thumb:imageNames.get(0)),false,"item"));
         JSONArray g=im.optJSONArray("gallery");if(!mode(j,i,"gallery").equals("disabled")&&g!=null&&g.length()>0){int start=thumb.isEmpty()||th.equals("disabled")?0:1; a.add(new Step(mode(j,i,"gallery").equals("manual")?"manual":"image","Item Images",String.join("\n",imageNames.subList(Math.min(start,imageNames.size()),imageNames.size())),false,"item"));}
         add(a,j,i,"translations","Translations","manual",false);
+        // Finish automatic fields before optional manual review. Keep ordering of automatic controls.
+        List<Step> ordered=new ArrayList<>();for(Step s:a)if(!s.kind.equals("manual")||s.required)ordered.add(s);for(Step s:a)if(s.kind.equals("manual")&&!s.required)ordered.add(s);a=ordered;
         a.add(new Step("review","Review and submit","Check all fields, then tap Submit in QuickDash. Confirm success in Assistant.",true,"item"));
         return a;
     }

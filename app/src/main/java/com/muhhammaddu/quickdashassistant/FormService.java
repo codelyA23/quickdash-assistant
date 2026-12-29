@@ -21,6 +21,9 @@ public final class FormService extends AccessibilityService {
     private String target="", candidate="", title="", jobId="", itemId="", status="Open QuickDash and press Run";
     private int index=0, phase=0, scrolls=0;
     private int pickerAttempts=0, previousPickerValue=-1;
+    private AccessibilityNodeInfo textTarget;
+    private int textTries=0,verifyTries=0;
+    private final StringBuilder runLog=new StringBuilder();
     private boolean reverse=false;
     private List<Planner.Step> steps=Collections.emptyList();
     private LinearLayout overlay; private TextView message; private Button run,next,skip,mark,inspect,stop;
@@ -29,14 +32,29 @@ public final class FormService extends AccessibilityService {
     static void cancel(){if(instance!=null)instance.clear();}
     static String target(Context c){return QUICKDASH.equals(c.getSharedPreferences(PREF,0).getString("target",""))?QUICKDASH:"";}
     static void discover(){if(instance!=null){instance.clear();instance.discover=true;instance.status="Confirm this is QuickDash Store";instance.refresh();}}
-    static void arm(String j,String i,String t,List<Planner.Step> s){if(instance!=null){FormService f=instance;f.clear();f.jobId=j;f.itemId=i;f.title=t;f.steps=new ArrayList<>(s);f.target=target(f);f.armed=true;f.status="Open the correct form, then press Run";f.refresh();}}
+    static void arm(String j,String i,String t,List<Planner.Step> s){if(instance!=null){FormService f=instance;f.clear();f.jobId=j;f.itemId=i;f.title=t;f.steps=new ArrayList<>(s);f.runLog.setLength(0);f.note("Run prepared: "+s.size()+" steps");f.target=target(f);f.armed=true;f.status="Open the correct form, then press Run";f.refresh();}}
     static void inspector(){if(instance!=null){FormService f=instance;f.clear();f.target=target(f);f.armed=true;f.title="Screen inspector";f.status="Open a QuickDash screen and tap Inspect";f.refresh();}}
     @Override protected void onServiceConnected(){super.onServiceConnected();instance=this;wm=(WindowManager)getSystemService(WINDOW_SERVICE);target=target(this);}
     @Override public void onAccessibilityEvent(AccessibilityEvent e){if((discover||armed)&&!getPackageName().contentEquals(e.getPackageName()==null?"":e.getPackageName()))refresh();}
     @Override public void onInterrupt(){clear();}
     @Override public void onDestroy(){clear();instance=null;super.onDestroy();}
     private void clear(){H.removeCallbacksAndMessages(null);armed=false;discover=false;running=false;waiting=false;finished=false;index=0;phase=0;scrolls=0;reverse=false;steps=Collections.emptyList();hide();}
-    private AccessibilityNodeInfo root(){return getRootInActiveWindow();}
+    private AccessibilityNodeInfo root(){
+        AccessibilityNodeInfo active=getRootInActiveWindow();
+        if(QUICKDASH.equals(pkg(active)))return active;
+        // While the keyboard owns the active window, use only the focused QuickDash
+        // application window. Never reach into another application or system picker.
+        List<AccessibilityWindowInfo> windows=getWindows();
+        if(active==null||windows==null)return active;
+        boolean keyboard=false;
+        for(AccessibilityWindowInfo w:windows)if(w.getId()==active.getWindowId()&&w.getType()==AccessibilityWindowInfo.TYPE_INPUT_METHOD)keyboard=true;
+        if(keyboard){
+            for(AccessibilityWindowInfo w:windows)if(w.getType()==AccessibilityWindowInfo.TYPE_APPLICATION&&(w.isActive()||w.isFocused())){
+                AccessibilityNodeInfo n=w.getRoot();if(QUICKDASH.equals(pkg(n)))return n;
+            }
+        }
+        return active;
+    }
     private String pkg(AccessibilityNodeInfo n){return n==null||n.getPackageName()==null?"":n.getPackageName().toString();}
     private static String norm(CharSequence t){return t==null?"":t.toString().toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]","");}
     private static String str(CharSequence t){return t==null?"":t.toString();}
@@ -62,15 +80,29 @@ public final class FormService extends AccessibilityService {
     private void show(){if(overlay!=null)return;overlay=new LinearLayout(this);overlay.setOrientation(LinearLayout.VERTICAL);overlay.setPadding(dp(9),dp(5),dp(9),dp(5));GradientDrawable bg=new GradientDrawable();bg.setColor(0xfff0f7f2);bg.setCornerRadius(dp(16));bg.setStroke(dp(1),0xff5b9276);overlay.setBackground(bg);
         message=new TextView(this);message.setTextColor(0xff173f31);message.setTextSize(13);message.setMaxLines(8);overlay.addView(message);
         LinearLayout row=new LinearLayout(this);overlay.addView(row);run=btn("Run",()->{if(discover){if(!QUICKDASH.equals(pkg(root()))||!QUICKDASH.equals(candidate)){hide();return;}target=candidate;getSharedPreferences(PREF,0).edit().putString("target",target).apply();discover=false;armed=false;hide();return;}if(finished||steps.isEmpty())return;running=!running;if(running){waiting=false;reset();tick();}else{H.removeCallbacksAndMessages(null);status="Paused — press Run to retry current step";render();}});
-        next=btn("Done",()->{if(waiting&&!finished){advance();running=true;tick();}});skip=btn("Skip",()->{if(waiting&&!finished&&!steps.get(index).required){advance();running=true;tick();}});mark=btn("Saved",()->{if(!finished)return;try{Job j=Job.load(this);if(j!=null&&j.id.equals(jobId)){j.saved(this,itemId,true);status="Marked saved by you. Return to Assistant for next item.";armed=false;hide();}}catch(Exception ex){status="Unable to save progress";render();}});inspect=btn("Inspect",this::capture);stop=btn("Stop",this::clear);
+        next=btn("Done",()->{
+            if(!waiting||finished||!target.equals(pkg(root())))return;
+            Planner.Step s=steps.get(index);
+            if(s.kind.equals("text")){
+                AccessibilityNodeInfo n=resolveText(nodes(root()),s);
+                if(n!=null&&!textMatches(n,s)){status="Still not verified: "+s.label+". Enter the requested value, then Retry.";note(stepName()+" — manual value not verified");render();return;}
+                if(n!=null){verified();running=true;tick();return;}
+            }
+            manualDone();running=true;tick();
+        });skip=btn("Skip",()->{if(waiting&&!finished&&!steps.get(index).required){skipped();running=true;tick();}});mark=btn("Saved",()->{if(!finished)return;try{Job j=Job.load(this);if(j!=null&&j.id.equals(jobId)){j.saved(this,itemId,true);status="Marked saved by you. Return to Assistant for next item.";armed=false;hide();}}catch(Exception ex){status="Unable to save progress";render();}});inspect=btn("Inspect",this::capture);stop=btn("Stop",this::clear);
         for(Button b:new Button[]{run,next,skip,mark,inspect,stop})row.addView(b,new LinearLayout.LayoutParams(0,dp(42),1));
         WindowManager.LayoutParams lp=new WindowManager.LayoutParams(Math.min(getResources().getDisplayMetrics().widthPixels-dp(16),dp(380)),WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,PixelFormat.TRANSLUCENT);lp.gravity=Gravity.TOP|Gravity.CENTER_HORIZONTAL;lp.y=dp(45);try{wm.addView(overlay,lp);}catch(Exception ex){overlay=null;}
     }
     private void hide(){if(overlay!=null){try{wm.removeView(overlay);}catch(Exception ignored){}overlay=null;}}
     private void render(){if(overlay==null)return;String prefix=discover?"Bind app: "+candidate:title+(steps.isEmpty()?"":" · "+Math.min(index+1,steps.size())+"/"+steps.size());message.setText(prefix+"\n"+status);run.setText(discover?"Bind":running?"Pause":"Run");run.setVisibility(discover||!finished&&!steps.isEmpty()?View.VISIBLE:View.GONE);next.setVisibility(waiting&&!finished?View.VISIBLE:View.GONE);skip.setVisibility(waiting&&!finished&&!steps.get(index).required?View.VISIBLE:View.GONE);mark.setVisibility(finished?View.VISIBLE:View.GONE);inspect.setVisibility(discover?View.GONE:View.VISIBLE);stop.setVisibility(View.VISIBLE);}
-    private void reset(){phase=0;scrolls=0;reverse=false;pickerAttempts=0;previousPickerValue=-1;}
+    private void reset(){phase=0;scrolls=0;reverse=false;pickerAttempts=0;previousPickerValue=-1;textTarget=null;textTries=0;verifyTries=0;}
+    private void note(String msg){if(runLog.length()>24000)runLog.delete(0,8000);runLog.append(msg).append('\n');getSharedPreferences(PREF,0).edit().putString("run_report",runLog.toString()).apply();}
+    private String stepName(){return index<steps.size()?(index+1)+". "+steps.get(index).label:"Run";}
+    private void verified(){note(stepName()+" — verified");advance();}
+    private void manualDone(){note(stepName()+" — operator confirmed");advance();}
+    private void skipped(){note(stepName()+" — skipped by operator");advance();}
     private void advance(){index++;waiting=false;reset();}
-    private void pause(String text){running=false;waiting=true;status=text;render();}
+    private void pause(String text){running=false;waiting=true;status=text;note(stepName()+" — paused ("+steps.get(index).kind+")");render();}
     private void later(long ms){H.removeCallbacksAndMessages(null);H.postDelayed(this::tick,ms);}
     private boolean screen(List<AccessibilityNodeInfo>a,Planner.Step s){return s.screen.equals("item")?has(a,"Add Item"):has(a,"Vendor Registration");}
     private void tick(){
@@ -82,12 +114,7 @@ public final class FormService extends AccessibilityService {
         if(phase==0&&!screen(a,s)&&!(s.kind.equals("time")&&timeDialog(a))){pause("Open the correct QuickDash form. "+s.label+" — then press Run to retry.");return;}
         if(s.kind.equals("transition")){pause(s.value);return;}
         if(s.kind.equals("manual")){pause(s.label+": "+(s.label.equals("Variations")?variationGuide(s.value):s.value)+". Complete in QuickDash, then Done.");return;}
-        if(s.kind.equals("text")){
-            AccessibilityNodeInfo n=findEditable(a,s.label);if(n==null){search(a,s);return;}
-            if(s.value.equals(str(n.getText()))){advance();later(160);return;}
-            Bundle b=new Bundle();b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,s.value);if(!n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,b)){pause("Enter "+s.label+" manually: "+s.value);return;}
-            H.postDelayed(()->{if(!running)return;AccessibilityNodeInfo rr=root();if(!target.equals(pkg(rr))){pause("Return to QuickDash and verify "+s.label);return;}AccessibilityNodeInfo nn=findEditable(nodes(rr),s.label);if(nn!=null&&s.value.equals(str(nn.getText()))){advance();later(150);}else{pause("Verify "+s.label+": "+s.value+" (text action not confirmed)");}},350);return;
-        }
+        if(s.kind.equals("text")){textStep(a,s);return;}
         if(s.kind.equals("select")){
             if(phase==0){AccessibilityNodeInfo n=findClickable(a,s.label);if(n==null){search(a,s);return;}if(!click(n)){pause("Select "+s.label+": "+s.value);return;}phase=1;scrolls=0;reverse=false;later(350);return;}
             if(phase==1){
@@ -103,7 +130,7 @@ public final class FormService extends AccessibilityService {
                 if(!click(n)){pause("Select "+s.label+" manually: "+s.value);return;}
                 phase=2;later(450);return;
             }
-            if(findOptionList(a,s)==null&&has(a,s.value)){advance();later(150);}else pause("Verify "+s.label+" selected: "+s.value);return;
+            if(findOptionList(a,s)==null&&has(a,s.value)){verified();later(150);}else pause("Verify "+s.label+" selected: "+s.value);return;
         }
         if(s.kind.equals("image")){imageStep(a,s);return;}
         if(s.kind.equals("time")){timeStep(a,s);return;}
@@ -111,6 +138,59 @@ public final class FormService extends AccessibilityService {
         pause("Complete "+s.label+" manually");
     }
 
+    // Flutter can replace the hint with the inserted value. Reacquire the
+    // same node identity, not just the old label, after setting text.
+    private AccessibilityNodeInfo resolveText(List<AccessibilityNodeInfo> a,Planner.Step s){
+        if(textTarget!=null){
+            for(AccessibilityNodeInfo n:a)if(editable(n)&&n.equals(textTarget))return n;
+            // The semantics node can be rebuilt. A unique labelled field is
+            // safe to reacquire; do not use an arbitrary focused input.
+        }
+        return findEditable(a,s.label);
+    }
+    private static boolean textMatches(AccessibilityNodeInfo n,Planner.Step s){
+        if(n==null||n.isPassword())return false;
+        String actual=str(n.getText()).trim(), expected=s.value.trim();
+        if(actual.equals(expected))return true;
+        if(Arrays.asList("Price","Discount","Quantity","Vat/Tax").contains(s.label)){
+            try{return new java.math.BigDecimal(actual).compareTo(new java.math.BigDecimal(expected))==0;}catch(Exception ignored){}
+        }
+        return false;
+    }
+    private void textStep(List<AccessibilityNodeInfo>a,Planner.Step s){
+        AccessibilityNodeInfo n=resolveText(a,s);
+        if(phase==0){
+            if(n==null){search(a,s);return;}
+            textTarget=n;note(stepName()+" — field found; set-text action="+n.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT));
+            if(textMatches(n,s)){verified();later(200);return;}
+            // Prefer direct text entry before opening the keyboard.
+            if(setText(n,s.value)){phase=1;verifyTries=0;later(500);return;}
+            phase=2;later(100);return;
+        }
+        if(phase==1){
+            if(n!=null&&textMatches(n,s)){verified();later(200);return;}
+            if(++verifyTries<3){later(300);return;}
+            if(textTries>=2){pause("Could not verify "+s.label+". Enter: "+s.value+"; then Done.");return;}
+            phase=2;later(100);return;
+        }
+        if(phase==2){
+            if(n==null){pause("Field changed. Locate "+s.label+" and enter "+s.value+", then Done.");return;}
+            textTarget=n;textTries++;
+            // Request input focus on the exact identified, non-password field.
+            boolean focused=n.isFocused()||n.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+            if(!focused&&n.isClickable())focused=click(n);
+            note(stepName()+" — focus retry "+textTries+" accepted="+focused);
+            phase=3;later(500);return;
+        }
+        if(phase==3){
+            if(n==null){pause("Enter "+s.label+" manually: "+s.value);return;}
+            textTarget=n;
+            boolean accepted=setText(n,s.value);note(stepName()+" — retry set-text accepted="+accepted);
+            if(accepted){phase=1;verifyTries=0;later(500);return;}
+            if(textTries<2){phase=2;later(150);return;}
+            pause("QuickDash rejected text entry. Enter "+s.label+": "+s.value+"; then Done.");
+        }
+    }
     // Only open a named QuickDash image control. The Android Photo Picker is
     // deliberately outside the automation scope: the operator selects the image.
     private void imageStep(List<AccessibilityNodeInfo> a,Planner.Step s){
@@ -330,13 +410,13 @@ public final class FormService extends AccessibilityService {
         String[] t=s.value.split(":");int h24=Integer.parseInt(t[0]), hour=h24%12==0?12:h24%12, minute=Integer.parseInt(t[1]);
         String period=h24>=12?"PM":"AM", wanted=formatTime(s.value);
         if(phase==0){
-            if(!timeDialog(a)&&fieldTimeMatches(a,s.label,s.value)){advance();later(150);return;}
+            if(!timeDialog(a)&&fieldTimeMatches(a,s.label,s.value)){verified();later(150);return;}
             if(timeDialog(a)){pause("A time dialog is already open. Close it and retry "+s.label+", or set "+wanted+" manually then Done.");return;}
             AccessibilityNodeInfo n=findClickable(a,s.label);if(n==null){search(a,s);return;}
             if(!click(n)){pause("Open "+s.label+" and set "+wanted);return;}phase=1;later(450);return;
         }
         if(phase==8){
-            if(!timeDialog(a)&&fieldTimeMatches(a,s.label,s.value)){advance();later(150);return;}
+            if(!timeDialog(a)&&fieldTimeMatches(a,s.label,s.value)){verified();later(150);return;}
             pause("Verify "+s.label+" shows "+wanted+"; tap Done only when correct.");return;
         }
         if(!timeDialog(a)){pause("Open "+s.label+" and set hour "+hour+", minute "+t[1]+", "+period+". Then Done.");return;}
@@ -473,7 +553,11 @@ public final class FormService extends AccessibilityService {
         if(!popup.isScrollable())return false;
         return popup.performAction(forward?AccessibilityNodeInfo.ACTION_SCROLL_FORWARD:AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
     }
-    private static boolean scroll(List<AccessibilityNodeInfo>a,boolean forward){for(int i=a.size()-1;i>=0;i--){AccessibilityNodeInfo n=a.get(i);if(n.isVisibleToUser()&&n.isScrollable()&&n.performAction(forward?AccessibilityNodeInfo.ACTION_SCROLL_FORWARD:AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD))return true;}return false;}
+    private static boolean scroll(List<AccessibilityNodeInfo>a,boolean forward){
+        // Prefer the actual vertical form; never scroll language tabs in search of a field.
+        for(AccessibilityNodeInfo n:a)if(n.isVisibleToUser()&&n.isScrollable()&&"android.widget.ScrollView".equals(str(n.getClassName()))&&n.performAction(forward?AccessibilityNodeInfo.ACTION_SCROLL_FORWARD:AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD))return true;
+        for(int i=a.size()-1;i>=0;i--){AccessibilityNodeInfo n=a.get(i);if(n.isVisibleToUser()&&n.isScrollable()&&!"android.widget.HorizontalScrollView".equals(str(n.getClassName()))&&n.performAction(forward?AccessibilityNodeInfo.ACTION_SCROLL_FORWARD:AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD))return true;}return false;
+    }
     private void capture(){AccessibilityNodeInfo r=root();if(!target.equals(pkg(r)))return;StringBuilder b=new StringBuilder("Package: "+target+"\nAccessibility structure (editable values omitted)\n");Set<String> known=new HashSet<>(Arrays.asList("Name","Description","Price","Category","Sub Category","Quantity","Discount Type","Discount","Add Item","Vendor Registration","Available Time Starts","Available Time Ends","Variation","Addons","Tag","Nutrition","Allergic Ingredients","Store Name","Address","City","State","Postal Code","First name","Last name","Phone","E-mail","Select module","Select zone","Select Time","Submit","Add new Option","Add New Variation","Add Variation","Option Name","Additional Price","Single","Multiple","Required","AM","PM","OK","Hour","Minute","Thumbnail Image","Item Images","Maximum Purchase Quantity","Max Purchase Quantity","Available Quantity","Stock Quantity","Food Type","Veg","Non Veg","Select hour","Select hours","Select minute","Select minutes","Hours","Minutes","Select time","Switch to text input","Switch to keyboard input","Enter time","Text input","Keyboard input","Cancel","Confirm","Subcategory","Select Subcategory","Add"));List<AccessibilityNodeInfo> all=nodes(r);boolean picker=timeDialog(all);AccessibilityNodeInfo subPopup=subcategoryPopup(all);List<AccessibilityNodeInfo> optionNodes=subPopup==null?Collections.emptyList():nodes(subPopup);for(AccessibilityNodeInfo n:all){if(!n.isVisibleToUser())continue;String h="";for(String label:known)if(matches(n,label)){h=label;break;}if(h.isEmpty())for(String label:Job.CATEGORIES)if(matches(n,label)){h=label;break;}if(h.isEmpty()&&optionNodes.contains(n))h=safeOptionLabel(n);if(h.isEmpty()&&picker&&!n.isEditable()&&!n.isPassword()){for(CharSequence q:new CharSequence[]{n.getText(),n.getContentDescription()}){String v=str(q).toLowerCase(Locale.ROOT).trim();if(v.matches("(?:select )?[0-9]{1,2}(?: hours?| minutes?)?")){h=v;break;}}}android.graphics.Rect rect=new android.graphics.Rect();n.getBoundsInScreen(rect);b.append(str(n.getClassName())).append(" label=").append(h).append(" editable=").append(editable(n)).append(" clickable=").append(n.isClickable()).append(" scrollable=").append(n.isScrollable()).append(" selected=").append(n.isSelected()).append(" checked=").append(n.isCheckable()?n.isChecked():"n/a").append(" bounds=").append(rect.toShortString());
         if(picker&&"android.widget.SeekBar".equals(str(n.getClassName()))){
             AccessibilityNodeInfo hour=pickerHeader(all,true),minute=pickerHeader(all,false);boolean isHour=n.equals(hour),isMinute=n.equals(minute);
@@ -482,5 +566,6 @@ public final class FormService extends AccessibilityService {
             AccessibilityNodeInfo.RangeInfo range=n.getRangeInfo();if(range!=null)b.append(" range=").append(range.getMin()).append("..").append(range.getMax()).append(" current=").append(range.getCurrent());
             b.append(" actions=");for(AccessibilityNodeInfo.AccessibilityAction action:n.getActionList())b.append(action.getId()).append(',');
         }
+        if(editable(n)){b.append(" focused=").append(n.isFocused()).append(" hintPresent=").append(n.getHintText()!=null).append(" setTextAction=").append(n.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT)).append(" showingHint=").append(n.isShowingHintText());}
         b.append('\n');}getSharedPreferences(PREF,0).edit().putString("inspection",b.toString()).apply();status="Inspector report captured locally. Open Assistant to copy it.";render();}
 }
