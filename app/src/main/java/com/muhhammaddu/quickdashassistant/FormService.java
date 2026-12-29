@@ -45,7 +45,7 @@ public final class FormService extends AccessibilityService {
         String x=norm(label); if(x.isEmpty()||n.isPassword())return false;
         String[] keys={norm(n.getText()),norm(n.getContentDescription()),norm(n.getHintText())};
         for(String k:keys)if(x.equals(k))return true;
-        if(x.equals("quantity"))for(String k:keys)if(k.equals("maximum purchase quantity".replace(" ",""))||k.equals("maxpurchasequantity")||k.equals("availablequantity")||k.equals("stockquantity"))return true;
+        // A purchase limit is not stock quantity. Do not map an unlabeled numeric field.
         if(x.equals("subcategory"))for(String k:keys)if(k.equals("selectsubcategory"))return true;
         return false;
     }
